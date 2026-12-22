@@ -155,7 +155,7 @@ QSet<QString> consumerDevices(const QString &procRoot, const QSet<QString> &devi
             && QString::fromUtf8(comm.readAll()).trimmed() == QStringLiteral("scrcpy"))
             continue;
         const QDir fds(proc.filePath(entry + QStringLiteral("/fd")));
-        for (const QString &fd : fds.entryList(QDir::AllEntries | QDir::NoDotAndDotDot)) {
+        for (const QString &fd : fds.entryList(QDir::AllEntries | QDir::System | QDir::NoDotAndDotDot)) {
             const QString target = QFileInfo(fds.filePath(fd)).symLinkTarget();
             if (devices.contains(target)) {
                 held << target;
