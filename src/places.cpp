@@ -605,7 +605,8 @@ QVariantList Places::physicalDrives(const QList<Mount> &mounts) {
         drives << QVariantMap{{"name", name.isEmpty() ? m.root : name}, {"path", m.root}, {"icon", "drive"},
                               {"release", release}, {"free", m.free}, {"identity", m.identity},
                               {"disk", m.disk}, {"filesystem", m.filesystem}, {"volumeKey", m.volumeKey},
-                              {"mounts", m.mounts}};
+                              {"mounts", m.mounts}, {"device", m.device}, {"total", m.total},
+                              {"diskName", m.diskName}, {"diskSize", m.diskSize}};
     }
     // Unmounted filesystems follow the mounted ones, deduplicated against
     // already-mounted partitions so a drive never appears twice during
@@ -620,7 +621,9 @@ QVariantList Places::physicalDrives(const QList<Mount> &mounts) {
         const QString name = m.label.isEmpty() ? QFileInfo(m.device).fileName() : m.label;
         drives << QVariantMap{{"name", name}, {"path", QString()}, {"icon", "drive"}, {"release", QString()},
                               {"free", qint64(-1)}, {"identity", m.identity}, {"disk", m.disk},
-                              {"volume", m.filesystem}, {"volumeKey", m.volumeKey}};
+                              {"volume", m.filesystem}, {"volumeKey", m.volumeKey},
+                              {"device", m.device}, {"total", m.total},
+                              {"diskName", m.diskName}, {"diskSize", m.diskSize}};
     }
     return drives;
 }
@@ -696,6 +699,7 @@ QVariantList Places::gvfsDevices(const QList<GvfsVolume> &volumes, const QString
                                                   : ""},
                             {"free", qint64(-1)},
                             {"identity", volume.uri},
+                            {"uri", volume.uri},
                             {"disk", QString()},
                             {"filesystem", QString()},
                             {"volumeKey", QString()}};
@@ -772,6 +776,178 @@ QVariantList Places::gvfsDevices(const QList<GvfsVolume> &volumes, const QString
         (anyMounted ? mounted : unmounted) << row;
     }
     return mounted + unmounted;
+}
+
+QString Places::deviceInfoKind(const QVariantMap &row) {
+    if (row.contains("mediaUri") || row.contains("appsUri")
+        || row.value("identity").toString().startsWith("afc://"))
+        return QStringLiteral("afc");
+    if (isGvfsDeviceUri(row.value("uri").toString())
+        || isGvfsDeviceUri(row.value("identity").toString()))
+        return QStringLiteral("gvfs");
+    return QStringLiteral("physical");
+}
+
+QVariantMap Places::partitionInfo(const QString &name, qint64 total, qint64 free,
+                                  const QString &note) {
+    return {{"name", name}, {"total", total}, {"free", free}, {"note", note}};
+}
+
+QVariantMap Places::deviceAt(const QString &path) const {
+    const QString clean = QDir::cleanPath(path);
+    for (const QVariant &device : m_devices) {
+        const QVariantMap row = device.toMap();
+        if (!row.value("path").toString().isEmpty()
+            && QDir::cleanPath(row.value("path").toString()) == clean)
+            return row;
+    }
+    return {};
+}
+
+void Places::requestDeviceInfo(const QVariantMap &row) {
+    // A pool that's never torn down, as refreshDevices uses: a phone
+    // that never answers must not keep Folio from quitting.
+    static QThreadPool *const pool = new QThreadPool;
+    QPointer<Places> self(this);
+    (void)QtConcurrent::run(pool, [self, row] {
+        const QVariantMap info = readDeviceInfo(row);
+        if (self)
+            QMetaObject::invokeMethod(self, [self, info] {
+                if (self)
+                    emit self->deviceInfoReady(info);
+            }, Qt::QueuedConnection);
+    });
+}
+
+namespace {
+
+// A GVfs filesystem's whole size and free space, as GIO reports them
+// (filesystem::size/free). False, with why, when it can't be read —
+// an iPad that hasn't been trusted answers AFC with an error, and
+// Device Info says so rather than inventing numbers.
+bool filesystemSpace(const QString &uri, qint64 &total, qint64 &free, QString &error) {
+    total = free = -1;
+    GFile *file = g_file_new_for_uri(uri.toUtf8().constData());
+    GError *failure = nullptr;
+    GFileInfo *info = g_file_query_filesystem_info(
+        file, G_FILE_ATTRIBUTE_FILESYSTEM_SIZE "," G_FILE_ATTRIBUTE_FILESYSTEM_FREE,
+        nullptr, &failure);
+    g_object_unref(file);
+    if (!info) {
+        error = QString::fromUtf8(failure ? failure->message : "");
+        g_clear_error(&failure);
+        return false;
+    }
+    if (g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_FILESYSTEM_SIZE))
+        total = qint64(g_file_info_get_attribute_uint64(info, G_FILE_ATTRIBUTE_FILESYSTEM_SIZE));
+    if (g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_FILESYSTEM_FREE))
+        free = qint64(g_file_info_get_attribute_uint64(info, G_FILE_ATTRIBUTE_FILESYSTEM_FREE));
+    g_object_unref(info);
+    return total >= 0 || free >= 0;
+}
+
+// The storages inside an MTP device's root ("Internal storage", a
+// card): each is a folder there, and each is a partition of its own
+// to measure. Empty when the root can't be listed.
+QList<QPair<QString, QString>> mtpStorages(const QString &uri) {
+    QList<QPair<QString, QString>> storages;
+    GFile *root = g_file_new_for_uri(uri.toUtf8().constData());
+    GError *failure = nullptr;
+    GFileEnumerator *children = g_file_enumerate_children(
+        root, G_FILE_ATTRIBUTE_STANDARD_NAME "," G_FILE_ATTRIBUTE_STANDARD_DISPLAY_NAME ","
+                  G_FILE_ATTRIBUTE_STANDARD_TYPE,
+        G_FILE_QUERY_INFO_NONE, nullptr, &failure);
+    g_clear_error(&failure);
+    if (children) {
+        while (GFileInfo *child = g_file_enumerator_next_file(children, nullptr, nullptr)) {
+            if (g_file_info_get_file_type(child) == G_FILE_TYPE_DIRECTORY) {
+                const QString name = QString::fromUtf8(g_file_info_get_display_name(child));
+                GFile *storage = g_file_get_child(root, g_file_info_get_name(child));
+                storages << qMakePair(name, QString::fromUtf8(g_file_get_uri(storage)));
+                g_object_unref(storage);
+            }
+            g_object_unref(child);
+        }
+        g_object_unref(children);
+    }
+    g_object_unref(root);
+    return storages;
+}
+
+} // namespace
+
+QVariantMap Places::readDeviceInfo(const QVariantMap &row) {
+    const QString kind = deviceInfoKind(row);
+    const QString name = row.value("name").toString();
+    QVariantList partitions;
+    QString detail;
+
+    auto gvfsPartition = [&](const QString &partitionName, const QString &uri,
+                             bool mounted) {
+        if (!mounted || uri.isEmpty())
+            return partitionInfo(partitionName, -1, -1, tr("Not mounted"));
+        qint64 total, free;
+        QString error;
+        if (!filesystemSpace(uri, total, free, error))
+            return partitionInfo(partitionName, -1, -1,
+                                 error.isEmpty() ? tr("Couldn't be read") : error);
+        return partitionInfo(partitionName, total, free);
+    };
+
+    if (kind == "afc") {
+        // The two AFC volumes are the partitions: Media and Apps, as
+        // the staging folder names them.
+        const QString mediaUri = row.value("mediaUri").toString();
+        const QString appsUri = row.value("appsUri").toString();
+        if (!mediaUri.isEmpty())
+            partitions << gvfsPartition(tr("Media"), mediaUri,
+                                        !row.value("mediaPath").toString().isEmpty());
+        if (!appsUri.isEmpty())
+            partitions << gvfsPartition(tr("Apps"), appsUri,
+                                        !row.value("appsPath").toString().isEmpty());
+        if (partitions.isEmpty())
+            partitions << gvfsPartition(name, row.value("identity").toString(),
+                                        !row.value("path").toString().isEmpty());
+    } else if (kind == "gvfs") {
+        const QString uri = row.value("uri").toString().isEmpty()
+                                ? row.value("identity").toString()
+                                : row.value("uri").toString();
+        const bool mounted = !row.value("path").toString().isEmpty();
+        const auto storages = mounted && QUrl(uri).scheme() == "mtp" ? mtpStorages(uri)
+                                                                     : QList<QPair<QString, QString>>();
+        if (!storages.isEmpty()) {
+            for (const auto &storage : storages)
+                partitions << gvfsPartition(storage.first, storage.second, true);
+        } else {
+            partitions << gvfsPartition(name, uri, mounted);
+        }
+    } else {
+        // A physical drive: udisks knows the disk and the partition's
+        // size even unmounted; free space only once it's mounted, and
+        // nothing is mounted just to measure it.
+        const QString diskName = row.value("diskName").toString();
+        detail = row.value("device").toString();
+        const bool mounted = !row.value("path").toString().isEmpty();
+        qint64 total = row.value("total").toLongLong();
+        qint64 free = mounted ? row.value("free").toLongLong() : -1;
+        if (mounted) {
+            const QStorageInfo storage(row.value("path").toString());
+            if (storage.isValid() && storage.isReady()) {
+                if (total < 0 && storage.bytesTotal() > 0)
+                    total = storage.bytesTotal();
+                if (free < 0 && !storage.isReadOnly())
+                    free = storage.bytesAvailable();
+            }
+        }
+        partitions << partitionInfo(name, total, free,
+                                    mounted ? QString() : tr("Not mounted"));
+        return {{"name", diskName.isEmpty() ? name : diskName},
+                {"detail", detail},
+                {"diskSize", row.value("diskSize").toLongLong()},
+                {"partitions", partitions}};
+    }
+    return {{"name", name}, {"detail", detail}, {"diskSize", qint64(0)},
+            {"partitions", partitions}};
 }
 
 QVariantList Places::readGvfsDevices() {
@@ -1313,6 +1489,9 @@ QList<Places::Mount> Places::mountsForDisks(const QList<Disk> &disks, const QLis
                         label = hardware;
                 }
                 Mount entry{QString(), volume.device, volume.type, label};
+                entry.total = volume.size > 0 ? volume.size : -1;
+                entry.diskName = Disks::name(disk);
+                entry.diskSize = disk.size;
                 entry.identity = disk.identity;
                 entry.disk = Disks::activityKey(disk);
                 entry.filesystem = volume.block;
@@ -1348,6 +1527,10 @@ QList<Places::Mount> Places::mountsForDisks(const QList<Disk> &disks, const QLis
                     && QFileInfo(root).fileName().compare(volume.uuid, Qt::CaseInsensitive) == 0)
                     label = Disks::name(disk);
                 mount.label = label;
+                if (mount.total < 0 && volume.size > 0)
+                    mount.total = volume.size;
+                mount.diskName = Disks::name(disk);
+                mount.diskSize = disk.size;
                 mount.canEject = ejectable;
                 mount.canUnmount = !volume.block.isEmpty() || (!diskHoldsSystem && !disk.filesystems.isEmpty());
                 mount.identity = disk.identity;
@@ -1419,6 +1602,7 @@ QList<Places::Mount> Places::readMounts() {
         // A read-only medium (an installer image, a DVD) has nothing
         // free to speak of; it says nothing rather than "0 B free".
         mount.free = v.isReadOnly() ? -1 : v.bytesAvailable();
+        mount.total = v.bytesTotal() > 0 ? v.bytesTotal() : -1;
         mounted << mount;
     }
     return mountsForDisks(disks, mounted, systemDevice);

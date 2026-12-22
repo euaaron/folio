@@ -80,6 +80,23 @@ public:
     // says where it landed, `failed` why it couldn't.
     Q_INVOKABLE void mount(const QString &volume, const QString &expectedIdentity = {},
                            const QString &expectedVolumeKey = {});
+    // The Devices row whose root is `path` (a drive's mount point, a
+    // phone's, an Apple device's staging folder), or empty. The folder
+    // menu asks, so Device Info shows on empty space in a device root.
+    Q_INVOKABLE QVariantMap deviceAt(const QString &path) const;
+    // Reads a Devices row's info (its partitions, their sizes and free
+    // space) off the UI thread — asking a phone can take its time —
+    // and answers with `deviceInfoReady`. Nothing is mounted to measure
+    // it: an unmounted partition says so instead of its free space.
+    Q_INVOKABLE void requestDeviceInfo(const QVariantMap &row);
+    // Which kind of device a row is: "afc", "gvfs" (MTP/PTP), or
+    // "physical" (a drive udisks knows).
+    static QString deviceInfoKind(const QVariantMap &row);
+    // One partition of a Device Info answer: its name, whole size and
+    // free space (-1 when unknown), and a note when there is one
+    // ("Not mounted", or why it couldn't be read).
+    static QVariantMap partitionInfo(const QString &name, qint64 total, qint64 free,
+                                     const QString &note = {});
 
     struct Mount {
         Mount() = default;
@@ -96,6 +113,11 @@ public:
         bool canEject = false;
         bool canUnmount = false;
         qint64 free = -1;
+        // The partition's whole size, and the disk it sits on (its name
+        // as udisks knows it, and its whole size), for Device Info.
+        qint64 total = -1;
+        QString diskName;
+        qint64 diskSize = 0;
         QString identity;
         QString disk;
         QString filesystem;
@@ -170,6 +192,8 @@ signals:
     // `root` is where it landed, or empty if mounting didn't complete with a mount point.
     void mounted(const QString &volume, const QString &root, const QString &identity,
                  const QString &volumeKey);
+    // A requestDeviceInfo answer: {name, detail, partitions}.
+    void deviceInfoReady(const QVariantMap &info);
 
 private:
     friend class PlacesDisksTests;
@@ -199,6 +223,7 @@ private:
     // asks each filesystem, and a network one (an NFS or SMB server that's
     // gone away) can take its time answering, or never answer.
     static QList<Mount> readMounts();
+    static QVariantMap readDeviceInfo(const QVariantMap &row);
     void mountsRead();
     void refreshPinned();
     QString bookmarksPath() const;

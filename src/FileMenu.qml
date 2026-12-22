@@ -27,6 +27,7 @@ FolioMenu {
     // A file, and its type (empty when the menu didn't read one), to open
     // in an app other than those that say they can.
     signal openWithRequested(string path, string mime)
+    signal deviceInfoRequested(var drive)
     // A disk image, and the drive (from fileOps.burnTargets) to burn it to.
     signal burnRequested(string path, var drive)
     // In the trash the menu is about getting things back, or letting go.
@@ -65,6 +66,10 @@ FolioMenu {
     // whether they all run now, asked as the menu opens.
     property bool canRun: false
     property bool runs: false
+    // The device whose root the empty space is in, if it is one (a
+    // drive's mount point, a phone's, an Apple device's staging
+    // folder), asked as the menu opens.
+    property var deviceRow: ({})
 
     // Opens at the pointer (`at`, in the window), or (from the keyboard,
     // Alt+Return) beside the item it's about. When opened via Shift+F10,
@@ -88,6 +93,7 @@ FolioMenu {
             return
         canBurn = forItem && forFiles && !trashView && !forSelection && fileOps.canBurn(target.path)
         burnTargets = canBurn ? fileOps.burnTargets(target.path) : []
+        deviceRow = !forItem && forFiles && !trashView ? places.deviceAt(folder) : ({})
         canRun = forItem && forFiles && !trashView && fileOps.canSetExecutable(paths)
         runs = canRun && fileOps.executable(paths)
         // Submenus (Open With, Share, Burn) show only when they apply.
@@ -211,6 +217,11 @@ FolioMenu {
         text: qsTr("Copy Path")
         keys: "Ctrl+Shift+C"
         onTriggered: fileOps.yank(fileMenu.forItem ? fileMenu.paths : [fileMenu.folder])
+    }
+    FolioMenuItem {
+        shown: !fileMenu.forItem && fileMenu.deviceRow.name !== undefined
+        text: qsTr("Device Info…")
+        onTriggered: fileMenu.deviceInfoRequested(fileMenu.deviceRow)
     }
     FolioMenuItem {
         shown: !fileMenu.forItem && !fileMenu.trashView

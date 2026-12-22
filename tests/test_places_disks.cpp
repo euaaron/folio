@@ -1257,6 +1257,29 @@ private slots:
         QVERIFY(!Places::isGvfsDeviceUri("/org/freedesktop/UDisks2/block_devices/sdb1"));
     }
 
+    void deviceInfoKindsAndPartitions()
+    {
+        // Device Info reads each kind of row its own way: an Apple
+        // device by its two AFC volumes, a phone or camera by its
+        // GVfs URI, a drive by what udisks and its mount point say.
+        QCOMPARE(Places::deviceInfoKind({{"identity", "afc://udid/"}, {"mediaUri", "afc://udid/"}}),
+                 QString("afc"));
+        QCOMPARE(Places::deviceInfoKind({{"uri", "mtp://phone/"}, {"identity", "mtp://phone/"}}),
+                 QString("gvfs"));
+        QCOMPARE(Places::deviceInfoKind({{"identity", "gphoto2://[usb:001,005]/"}}),
+                 QString("gvfs"));
+        QCOMPARE(Places::deviceInfoKind({{"identity", "stable-drive-id"}, {"device", "/dev/sdb1"}}),
+                 QString("physical"));
+        const QVariantMap partition = Places::partitionInfo("Internal storage", 512000, 64000);
+        QCOMPARE(partition.value("name").toString(), QString("Internal storage"));
+        QCOMPARE(partition.value("total").toLongLong(), qint64(512000));
+        QCOMPARE(partition.value("free").toLongLong(), qint64(64000));
+        QVERIFY(partition.value("note").toString().isEmpty());
+        const QVariantMap unmounted = Places::partitionInfo("Photos", 32000, -1, "Not mounted");
+        QCOMPARE(unmounted.value("free").toLongLong(), qint64(-1));
+        QCOMPARE(unmounted.value("note").toString(), QString("Not mounted"));
+    }
+
     void gvfsDevicesGroupAnAppleDeviceAlone()
     {
         // Only one AFC volume visible is still one row: unmounted it
@@ -3928,7 +3951,7 @@ private slots:
         QVERIFY(root->property("driveAtCalls").toStringList().isEmpty());
 
         const int menuCount = driveMenu->property("count").toInt();
-        QCOMPARE(menuCount, 4);
+        QCOMPARE(menuCount, 5);
         auto menuItem = [&](int index) -> QQuickItem * {
             QQuickItem *item = nullptr;
             QMetaObject::invokeMethod(driveMenu, "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, index));
@@ -3936,12 +3959,15 @@ private slots:
         };
         QQuickItem *mountItem = menuItem(0);
         QQuickItem *releaseItem = menuItem(1);
-        QQuickItem *sepItem = menuItem(2);
-        QQuickItem *formatItem = menuItem(3);
-        QVERIFY(mountItem && releaseItem && sepItem && formatItem);
+        QQuickItem *infoItem = menuItem(2);
+        QQuickItem *sepItem = menuItem(3);
+        QQuickItem *formatItem = menuItem(4);
+        QVERIFY(mountItem && releaseItem && infoItem && sepItem && formatItem);
         QCOMPARE(mountItem->property("text").toString(), QString("Mount"));
         QCOMPARE(mountItem->property("shown").toBool(), true);
         QCOMPARE(releaseItem->property("shown").toBool(), false);
+        QCOMPARE(infoItem->property("text").toString(), QString("Device Info…"));
+        QCOMPARE(infoItem->property("shown").toBool(), true);
         QCOMPARE(sepItem->property("shown").toBool(), false);
         QCOMPARE(formatItem->property("shown").toBool(), false);
 

@@ -55,6 +55,9 @@ struct Disk {
         QStringList mounts;
         bool hintIgnore = false;
         QString cryptoBacking = {};
+        // Partition size in bytes (udisks Block Size); last so existing
+        // positional initializers keep their meaning.
+        qint64 size = 0;
     };
     QList<Volume> volumes;
     // Where anything on it is mounted, and the filesystems mounted there,

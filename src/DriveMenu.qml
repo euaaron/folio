@@ -1,7 +1,8 @@
 import QtQuick
 
 // The menu of a drive in the sidebar: Mount, Eject (or Unmount, as its
-// button does), and Format… for a stick, card or other drive plugged in
+// button does), Device Info… (its partitions, their sizes and free
+// space), and Format… for a stick, card or other drive plugged in
 // that udisks knows, as long as it doesn't hold the system.
 FolioMenu {
     id: menu
@@ -14,6 +15,7 @@ FolioMenu {
     // Mounted already, it's opened; not yet, it's mounted, then opened.
     signal openRequested(var drive)
     signal formatRequested(var disk)
+    signal infoRequested(var drive)
 
     // Opens at the pointer (`at`, in the window), or (from the keyboard)
     // beside the row.
@@ -33,6 +35,10 @@ FolioMenu {
         shown: !!menu.drive.release
         text: menu.drive.release === "eject" ? qsTr("Eject") : qsTr("Unmount")
         onTriggered: places.eject(menu.drive.path, menu.drive.identity)
+    }
+    FolioMenuItem {
+        text: qsTr("Device Info…")
+        onTriggered: menu.infoRequested(menu.drive)
     }
     MenuLine { shown: menu.disk.id !== undefined }
     FolioMenuItem {

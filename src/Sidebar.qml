@@ -254,6 +254,7 @@ Rectangle {
         target: driveMenuLoader.item
         function onOpenRequested(drive) { sidebar.openDrive(drive); sidebar.finish() }
         function onFormatRequested(disk) { if (sidebar.pane) sidebar.pane.openFormat(disk) }
+        function onInfoRequested(drive) { if (sidebar.pane) sidebar.pane.openDeviceInfo(drive) }
     }
 
     // The deepest place the current folder sits under.

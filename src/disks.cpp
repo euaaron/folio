@@ -455,7 +455,7 @@ QList<Disk> Disks::parse(const Objects &objects) {
                 const QString cryptoBacking = (!backing.isEmpty() && backing != "/") ? backing : QString();
                 disk->volumes << Disk::Volume{it.key(), block.value("Device").toString(), block.value("IdType").toString(),
                                               block.value("IdLabel").toString(), block.value("IdUUID").toString(), mounts,
-                                              ignored, cryptoBacking};
+                                              ignored, cryptoBacking, block.value("Size").toLongLong()};
             }
             if (!mounts.isEmpty()) {
                 disk->mounts << mounts;
