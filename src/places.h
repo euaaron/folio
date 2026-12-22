@@ -34,6 +34,7 @@ public:
     // `home` is overridable for tests; the real home also consults the XDG
     // user-dirs, so renamed or translated folders are found.
     explicit Places(const QString &home = {}, QObject *parent = nullptr);
+    ~Places() override;
 
     QString home() const { return m_home; }
     QVariantList places() const { return m_places; }
@@ -112,6 +113,29 @@ public:
     // follow with an empty path, no release, and their UDisks "volume" to mount.
     static QVariantList physicalDrives(const QList<Mount> &mounts);
 
+    // A phone or camera GVfs knows about (Android over MTP, an iPhone or
+    // iPad over AFC, a camera over PTP): its activation-root URI, the name
+    // GVfs gives it, and where it's mounted, if it is.
+    struct GvfsVolume {
+        QString uri;
+        QString name;
+        QString path;
+        bool canEject = false;
+        bool canUnmount = false;
+    };
+    // Whether a URI is one of those devices, rather than a server or a
+    // local drive (which Devices already lists through UDisks).
+    static bool isGvfsDeviceUri(const QString &uri);
+    // Their sidebar rows, in the same shape as physicalDrives': mounted
+    // ones first with how they're let go of, then unmounted ones with
+    // their URI as "volume" to mount. One row per URI: GVfs also reports
+    // shadow mounts of the same device, which are not separate rows.
+    static QVariantList gvfsDevices(const QList<GvfsVolume> &volumes);
+    // A GVfs mount or release finished (called from GIO's callbacks).
+    void finishGvfsMount(const QString &uri, const QString &path, const QString &error);
+    void finishGvfsRelease(const QString &path, const QString &name, bool ejecting,
+                            const QString &error);
+
 signals:
     void changed();
     // A drive is about to be let go of: whatever shows a folder on it
@@ -128,6 +152,14 @@ private:
     friend class PlacesDisksTests;
     void refreshPlaces();
     void refreshDevices();
+    // The phones and cameras plugged in right now, through GVfs's volume
+    // monitor. Empty when no backend knows any (no gvfs-afc, say), which
+    // is how an iPad stays absent until its packages are installed.
+    QVariantList readGvfsDevices() const;
+    void mountGvfs(const QString &uri);
+    void ejectGvfs(const QVariantMap &drive);
+    // GIO's volume-monitor callbacks, in places.cpp.
+    static void gvfsChanged(void *monitor, void *volume, Places *self);
     // Every mount and its free space, read off the UI thread: reading them
     // asks each filesystem, and a network one (an NFS or SMB server that's
     // gone away) can take its time answering, or never answer.
@@ -165,4 +197,6 @@ private:
         QString volumeKey;
     };
     QHash<QString, MountingEntry> m_mounting;
+    // GVolumeMonitor, kept opaque so this header needs no GIO.
+    void *m_volumeMonitor = nullptr;
 };

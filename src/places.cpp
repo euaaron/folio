@@ -11,6 +11,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QPointer>
 #include <QSaveFile>
 #include <QUrl>
 #include <QFileInfo>
@@ -19,6 +20,12 @@
 #include <QtConcurrent>
 #include <algorithm>
 #include <memory>
+
+// GIO's headers use `signals` as a struct member, which Qt defines as a
+// keyword.
+#undef signals
+#include <gio/gio.h>
+#define signals Q_SIGNALS
 
 namespace {
 
@@ -145,9 +152,28 @@ Places::Places(const QString &home, QObject *parent)
     connect(&m_mounts, &QFutureWatcherBase::finished, this, &Places::mountsRead);
     m_poll.setInterval(15000);
     connect(&m_poll, &QTimer::timeout, this, &Places::refresh);
-    if (m_realHome)
+    if (m_realHome) {
         m_poll.start();
+        // A phone plugged in (or let go of) shows up at once, not at the
+        // next poll.
+        auto *monitor = g_volume_monitor_get();
+        m_volumeMonitor = monitor;
+        for (const char *name : {"volume-added", "volume-removed", "mount-added", "mount-removed"})
+            g_signal_connect(monitor, name, G_CALLBACK(&Places::gvfsChanged), this);
+    }
     refresh();
+}
+
+Places::~Places() {
+    if (m_volumeMonitor) {
+        auto *monitor = static_cast<GVolumeMonitor *>(m_volumeMonitor);
+        g_signal_handlers_disconnect_by_data(monitor, this);
+        g_object_unref(monitor);
+    }
+}
+
+void Places::gvfsChanged(void *, void *, Places *self) {
+    self->refreshDevices();
 }
 
 void Places::refresh() {
@@ -596,6 +622,229 @@ QVariantList Places::physicalDrives(const QList<Mount> &mounts) {
     return drives;
 }
 
+bool Places::isGvfsDeviceUri(const QString &uri) {
+    const QString scheme = QUrl(uri).scheme();
+    return scheme == "mtp" || scheme == "afc" || scheme == "gphoto2";
+}
+
+QVariantList Places::gvfsDevices(const QList<GvfsVolume> &volumes) {
+    QVariantList mounted, unmounted;
+    QSet<QString> seen;
+    for (const GvfsVolume &volume : volumes) {
+        if (!isGvfsDeviceUri(volume.uri) || seen.contains(volume.uri))
+            continue;
+        seen.insert(volume.uri);
+        const bool isMounted = !volume.path.isEmpty();
+        QVariantMap row{{"name", volume.name.isEmpty() ? QUrl(volume.uri).host() : volume.name},
+                        {"path", volume.path},
+                        {"icon", "drive"},
+                        {"release", isMounted ? (volume.canEject ? "eject"
+                                                  : volume.canUnmount ? "unmount" : "")
+                                              : ""},
+                        {"free", qint64(-1)},
+                        {"identity", volume.uri},
+                        {"disk", QString()},
+                        {"filesystem", QString()},
+                        {"volumeKey", QString()}};
+        if (isMounted) {
+            row.insert("mounts", QStringList{volume.path});
+            mounted << row;
+        } else {
+            row.insert("volume", volume.uri);
+            unmounted << row;
+        }
+    }
+    return mounted + unmounted;
+}
+
+QVariantList Places::readGvfsDevices() const {
+    QList<GvfsVolume> volumes;
+    GVolumeMonitor *monitor = g_volume_monitor_get();
+    GList *list = g_volume_monitor_get_volumes(monitor);
+    for (GList *item = list; item; item = item->next) {
+        auto *volume = static_cast<GVolume *>(item->data);
+        GFile *root = g_volume_get_activation_root(volume);
+        if (!root)
+            continue;
+        char *uri = g_file_get_uri(root);
+        GvfsVolume entry;
+        entry.uri = QString::fromUtf8(uri ? uri : "");
+        g_free(uri);
+        g_object_unref(root);
+        if (!isGvfsDeviceUri(entry.uri))
+            continue;
+        char *name = g_volume_get_name(volume);
+        entry.name = QString::fromUtf8(name ? name : "");
+        g_free(name);
+        if (GMount *mount = g_volume_get_mount(volume)) {
+            GFile *mountRoot = g_mount_get_root(mount);
+            char *path = mountRoot ? g_file_get_path(mountRoot) : nullptr;
+            entry.path = QString::fromUtf8(path ? path : "");
+            g_free(path);
+            if (mountRoot)
+                g_object_unref(mountRoot);
+            entry.canEject = g_mount_can_eject(mount);
+            entry.canUnmount = g_mount_can_unmount(mount);
+            g_object_unref(mount);
+        }
+        volumes << entry;
+    }
+    g_list_free_full(list, g_object_unref);
+    g_object_unref(monitor);
+    return gvfsDevices(volumes);
+}
+
+namespace {
+
+// A GVfs mount or release finishing: who asked, and what to call it in a
+// failure. The guard is empty when the window is already gone.
+struct GvfsRequest {
+    QPointer<Places> places;
+    QString uri;
+    QString name;
+    QString path;
+    bool ejecting = false;
+    // Kept alive until the callback, as GVfs may still ask it questions.
+    GMountOperation *operation = nullptr;
+};
+
+void gvfsMounted(GObject *source, GAsyncResult *result, gpointer data) {
+    auto *request = static_cast<GvfsRequest *>(data);
+    GError *error = nullptr;
+    const bool ok = g_file_mount_enclosing_volume_finish(G_FILE(source), result, &error);
+    // Mounted meanwhile (an automounter got there first) is what was wanted.
+    const bool already = error && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_ALREADY_MOUNTED);
+    if (request->places) {
+        Places *places = request->places;
+        if (ok || already) {
+            char *path = g_file_get_path(G_FILE(source));
+            const QString local = QString::fromUtf8(path ? path : "");
+            g_free(path);
+            places->finishGvfsMount(request->uri, local, {});
+        } else {
+            places->finishGvfsMount(request->uri, {},
+                                    QString::fromUtf8(error ? error->message : ""));
+        }
+    }
+    if (error)
+        g_error_free(error);
+    g_object_unref(request->operation);
+    delete request;
+}
+
+void gvfsReleased(GObject *source, GAsyncResult *result, gpointer data) {
+    auto *request = static_cast<GvfsRequest *>(data);
+    GError *error = nullptr;
+    const bool ok = request->ejecting
+                        ? g_mount_eject_with_operation_finish(G_MOUNT(source), result, &error)
+                        : g_mount_unmount_with_operation_finish(G_MOUNT(source), result, &error);
+    if (request->places)
+        request->places->finishGvfsRelease(request->path, request->name, request->ejecting,
+                                           ok ? QString()
+                                              : QString::fromUtf8(error ? error->message : ""));
+    if (error)
+        g_error_free(error);
+    g_object_unref(request->operation);
+    delete request;
+}
+
+} // namespace
+
+void Places::mountGvfs(const QString &uri) {
+    if (m_mounting.contains(uri))
+        return;
+    QString name;
+    for (const QVariant &d : m_devices) {
+        const QVariantMap row = d.toMap();
+        if (row.value("identity").toString() != uri)
+            continue;
+        if (!row.value("path").toString().isEmpty()) {
+            emit mounted(uri, row.value("path").toString(), uri, {});
+            return;
+        }
+        name = row.value("name").toString();
+    }
+    if (name.isEmpty()) {
+        emit failed(tr("%1 is no longer there.").arg(QUrl(uri).host()));
+        emit mounted(uri, {}, uri, {});
+        refresh();
+        return;
+    }
+    m_mounting.insert(uri, {uri, {}});
+    emit mountingChanged();
+    auto *request = new GvfsRequest{this, uri, name, {}, false};
+    GFile *file = g_file_new_for_uri(uri.toUtf8().constData());
+    request->operation = g_mount_operation_new();
+    // A phone asks on its own screen (trust this computer, allow access),
+    // never here, so the operation has nothing to answer.
+    g_file_mount_enclosing_volume(file, G_MOUNT_MOUNT_NONE, request->operation, nullptr,
+                                  gvfsMounted, request);
+    g_object_unref(file);
+}
+
+void Places::finishGvfsMount(const QString &uri, const QString &path, const QString &error) {
+    QString name;
+    for (const QVariant &d : m_devices)
+        if (d.toMap().value("identity").toString() == uri)
+            name = d.toMap().value("name").toString();
+    m_mounting.remove(uri);
+    emit mountingChanged();
+    refresh();
+    if (!error.isEmpty())
+        emit failed(tr("Couldn't mount %1: %2").arg(name.isEmpty() ? QUrl(uri).host() : name, error));
+    emit mounted(uri, error.isEmpty() ? path : QString(), uri, {});
+}
+
+void Places::ejectGvfs(const QVariantMap &drive) {
+    const QString uri = drive.value("identity").toString();
+    const QString path = drive.value("path").toString();
+    const QString release = drive.value("release").toString();
+    if (release.isEmpty() || path.isEmpty() || m_releasingRoots.contains(path))
+        return;
+    leave(path);
+    m_releasingRoots.insert(path);
+
+    GMount *found = nullptr;
+    GVolumeMonitor *monitor = g_volume_monitor_get();
+    GList *mounts = g_volume_monitor_get_mounts(monitor);
+    for (GList *item = mounts; item && !found; item = item->next) {
+        auto *mount = static_cast<GMount *>(item->data);
+        GFile *root = g_mount_get_root(mount);
+        char *mountPath = root ? g_file_get_path(root) : nullptr;
+        if (mountPath && path == QString::fromUtf8(mountPath))
+            found = static_cast<GMount *>(g_object_ref(mount));
+        g_free(mountPath);
+        if (root)
+            g_object_unref(root);
+    }
+    g_list_free_full(mounts, g_object_unref);
+    g_object_unref(monitor);
+    if (!found) {
+        m_releasingRoots.remove(path);
+        refresh();
+        return;
+    }
+    auto *request = new GvfsRequest{this, uri, drive.value("name").toString(), path,
+                                    release == "eject"};
+    request->operation = g_mount_operation_new();
+    if (request->ejecting)
+        g_mount_eject_with_operation(found, G_MOUNT_UNMOUNT_NONE, request->operation, nullptr,
+                                     gvfsReleased, request);
+    else
+        g_mount_unmount_with_operation(found, G_MOUNT_UNMOUNT_NONE, request->operation, nullptr,
+                                       gvfsReleased, request);
+    g_object_unref(found);
+}
+
+void Places::finishGvfsRelease(const QString &path, const QString &name, bool ejecting,
+                               const QString &error) {
+    m_releasingRoots.remove(path);
+    refresh();
+    if (!error.isEmpty())
+        emit failed(ejecting ? tr("Couldn't eject %1: %2").arg(name, error)
+                             : tr("Couldn't unmount %1: %2").arg(name, error));
+}
+
 QList<Places::Mount> Places::mountsForDisks(const QList<Disk> &disks, const QList<Mount> &mounted,
                                             const QString &systemDevice) {
     // Later entries in /proc/self/mountinfo cover earlier ones at the same path.
@@ -793,7 +1042,9 @@ void Places::refreshDevices() {
 
 void Places::mountsRead() {
     QList<Mount> mounts = m_mounts.result();
-    const QVariantList devices = physicalDrives(mounts);
+    QVariantList devices = physicalDrives(mounts);
+    if (m_realHome)
+        devices += readGvfsDevices();
     if (devices != m_devices) {
         m_devices = devices;
         emit changed();
@@ -817,6 +1068,11 @@ void Places::eject(const QString &path, const QString &expectedIdentity) {
             drive = d.toMap();
             break;
         }
+    }
+    if (isGvfsDeviceUri(expectedIdentity)
+        && drive.value("identity").toString() == expectedIdentity) {
+        ejectGvfs(drive);
+        return;
     }
     const QString release = drive.value("release").toString();
     const QString identity = drive.value("identity").toString();
@@ -948,6 +1204,10 @@ QVariantMap Places::mounting() const {
 void Places::mount(const QString &volume, const QString &expectedIdentity, const QString &expectedVolumeKey) {
     if (volume.isEmpty())
         return;
+    if (isGvfsDeviceUri(volume)) {
+        mountGvfs(volume);
+        return;
+    }
     if (m_mounting.contains(volume)) {
         // Join an in-flight mount only for the same disk and filesystem; a
         // stale menu for a replaced disk or reused dm-N resolves empty.

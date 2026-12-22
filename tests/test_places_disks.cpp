@@ -1188,6 +1188,44 @@ private slots:
         QCOMPARE(drive.value("mounts").toStringList(), stick.mounts);
     }
 
+    void gvfsDevicesListPhonesAndCameras()
+    {
+        // Android over MTP and an iPad over AFC (its media and its app
+        // documents are two volumes) are Devices rows; a server and a
+        // shadow mount of a device already listed are not.
+        const QList<Places::GvfsVolume> volumes{
+            {"mtp://SAMSUNG_Android_RQCXA08VBFB/", "SAMSUNG Android",
+             "/run/user/1000/gvfs/mtp:host=SAMSUNG_Android_RQCXA08VBFB", false, true},
+            {"mtp://SAMSUNG_Android_RQCXA08VBFB/", "SAMSUNG Android",
+             "/run/user/1000/gvfs/mtp:host=SAMSUNG_Android_RQCXA08VBFB", false, true},
+            {"afc://00008103-000A1B2C3D4E5F6A/", "iPad", {}, false, false},
+            {"afc://00008103-000A1B2C3D4E5F6A:3/", "Documents on iPad",
+             "/run/user/1000/gvfs/afc:host=00008103-000A1B2C3D4E5F6A,port=3", true, true},
+            {"gphoto2://[usb:001,005]/", "Canon Camera", {}, false, false},
+            {"sftp://studio.example.ts.net/", "studio", {}, false, false},
+            {"file:///run/media/me/Photos", "Photos", "/run/media/me/Photos", true, true},
+        };
+        const QVariantList rows = Places::gvfsDevices(volumes);
+        QCOMPARE(rows.size(), 4);
+        // Mounted first, each saying how it's let go of; the iPad's
+        // documents can be ejected, the Android only unmounted.
+        QCOMPARE(rows.at(0).toMap().value("name").toString(), QString("SAMSUNG Android"));
+        QCOMPARE(rows.at(0).toMap().value("release").toString(), QString("unmount"));
+        QVERIFY(!rows.at(0).toMap().contains("volume"));
+        QCOMPARE(rows.at(1).toMap().value("name").toString(), QString("Documents on iPad"));
+        QCOMPARE(rows.at(1).toMap().value("release").toString(), QString("eject"));
+        // Unmounted ones follow, carrying their URI to mount by.
+        QCOMPARE(rows.at(2).toMap().value("name").toString(), QString("iPad"));
+        QCOMPARE(rows.at(2).toMap().value("volume").toString(),
+                 QString("afc://00008103-000A1B2C3D4E5F6A/"));
+        QCOMPARE(rows.at(2).toMap().value("identity").toString(),
+                 QString("afc://00008103-000A1B2C3D4E5F6A/"));
+        QCOMPARE(rows.at(3).toMap().value("name").toString(), QString("Canon Camera"));
+        QVERIFY(Places::isGvfsDeviceUri("mtp://phone/"));
+        QVERIFY(!Places::isGvfsDeviceUri("smb://nas/photos"));
+        QVERIFY(!Places::isGvfsDeviceUri("/org/freedesktop/UDisks2/block_devices/sdb1"));
+    }
+
     void placesFilterUDisksVolumesAndNamePartitions()
     {
         const QString at = "/org/freedesktop/UDisks2/block_devices/";
