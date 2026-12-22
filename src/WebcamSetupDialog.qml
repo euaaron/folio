@@ -117,37 +117,10 @@ FolioDialog {
     FolioText {
         Layout.fillWidth: true
         horizontalAlignment: Text.AlignLeft
-        visible: dialog.enabledCount === 1
-        color: theme.foreground
-        lineHeight: 1.3
-        text: qsTr("One camera stays on until you choose Stop Webcam, so apps always find it ready.")
-        wrapMode: Text.Wrap
-    }
-    FolioText {
-        Layout.fillWidth: true
-        horizontalAlignment: Text.AlignLeft
         visible: dialog.enabledCount > 1
         color: theme.yellow
         lineHeight: 1.3
         text: qsTr("With several cameras enabled, only one runs at a time and Folio switches to whichever an app picks. That can leave an app with a black or white picture; one camera is more reliable.")
-        wrapMode: Text.Wrap
-    }
-    FolioText {
-        Layout.fillWidth: true
-        horizontalAlignment: Text.AlignLeft
-        visible: dialog.enabledCount < dialog.labels.length
-        color: theme.foreground
-        lineHeight: 1.3
-        text: qsTr("Cameras left off don't appear in other apps at all.")
-        wrapMode: Text.Wrap
-    }
-    FolioText {
-        Layout.fillWidth: true
-        horizontalAlignment: Text.AlignLeft
-        visible: !dialog.devicesMatch
-        color: theme.foreground
-        lineHeight: 1.3
-        text: qsTr("Creating the virtual webcam devices needs administrator permission. Folio asks once, then turns the webcam service on.")
         wrapMode: Text.Wrap
     }
     FolioText {

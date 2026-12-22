@@ -1629,10 +1629,15 @@ void Places::confirmWebcamSetup(const QVariantList &selected) {
             return output.isEmpty()
                 ? Places::tr("Setting up the virtual webcam devices was cancelled.")
                 : output;
+        // The helper grants the ACL itself, but if setfacl was
+        // missing the uaccess ACL lands asynchronously after the
+        // udev trigger — give it a few seconds before failing.
+        for (int attempt = 0; attempt < 50 && !PhoneWebcam::dynamicSetupDone();
+             ++attempt)
+            QThread::msleep(100);
         if (!PhoneWebcam::dynamicSetupDone())
             return Places::tr("Setup ran, but Folio still can't create virtual "
-                              "webcam devices. Set them up once with:\n%1")
-                .arg(PhoneWebcam::setupCommands());
+                              "webcam devices.");
         PhoneWebcam::removeLabels(staleLabels);
         return enableWebcamService(configJson);
     }));

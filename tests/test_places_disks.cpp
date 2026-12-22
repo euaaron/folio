@@ -1512,6 +1512,9 @@ private slots:
         QVERIFY(setup.contains("/etc/modules-load.d/folio-phone-webcam.conf"));
         QVERIFY(setup.contains("/etc/udev/rules.d/70-folio-phone-webcam.rules"));
         QVERIFY(PhoneWebcam::udevRule().contains("uaccess"));
+        // The uaccess ACL lands asynchronously; the setup grants
+        // it directly so access holds the moment it returns.
+        QVERIFY(setup.contains("setfacl -m u:$USER:rw /dev/v4l2loopback"));
         QCOMPARE(PhoneWebcam::modprobeOptions(), QString("devices=0"));
 
         // Dynamic setup is done only when the saved config, the

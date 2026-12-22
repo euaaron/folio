@@ -592,17 +592,14 @@
   "Couldn't write the webcam service's config.": "Couldn't write the webcam service's config.",
   "Couldn't start the webcam service: %1 (journalctl --user -u %2 says more)": "Couldn't start the webcam service: %1 (journalctl --user -u %2 says more)",
   "Pick which of the phone's cameras become webcams other apps list. One stays on until Stop Webcam, with no window, even with Folio closed.": "Pick which of the phone's cameras become webcams other apps list. One stays on until Stop Webcam, with no window, even with Folio closed.",
-  "One camera stays on until you choose Stop Webcam, so apps always find it ready.": "One camera stays on until you choose Stop Webcam, so apps always find it ready.",
   "With several cameras enabled, only one runs at a time and Folio switches to whichever an app picks. That can leave an app with a black or white picture; one camera is more reliable.": "With several cameras enabled, only one runs at a time and Folio switches to whichever an app picks. That can leave an app with a black or white picture; one camera is more reliable.",
-  "Creating the virtual webcam devices needs administrator permission. Folio asks once, then turns the webcam service on.": "Creating the virtual webcam devices needs administrator permission. Folio asks once, then turns the webcam service on.",
   "Turn on": "Turn on",
   "Enable at least one camera.": "Enable at least one camera.",
   "Setting up…": "Setting up…",
   "Nothing to set up.": "Nothing to set up.",
   "pkexec isn't installed, so Folio can't set up the virtual webcam devices. Set them up once with:\n%1": "pkexec isn't installed, so Folio can't set up the virtual webcam devices. Set them up once with:\n%1",
-  "Setup ran, but Folio still can't create virtual webcam devices. Set them up once with:\n%1": "Setup ran, but Folio still can't create virtual webcam devices. Set them up once with:\n%1",
+  "Setup ran, but Folio still can't create virtual webcam devices.": "Setup ran, but Folio still can't create virtual webcam devices.",
   "Setting up the virtual webcam devices timed out.": "Setting up the virtual webcam devices timed out.",
   "Setting up the virtual webcam devices was cancelled.": "Setting up the virtual webcam devices was cancelled.",
-  "Which of %1's cameras should Folio feed?": "Which of %1's cameras should Folio feed?",
-  "Cameras left off don't appear in other apps at all.": "Cameras left off don't appear in other apps at all."
+  "Which of %1's cameras should Folio feed?": "Which of %1's cameras should Folio feed?"
 }

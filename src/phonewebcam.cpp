@@ -319,7 +319,8 @@ QString setupCommands() {
                "echo '%2' | sudo tee /etc/udev/rules.d/70-folio-phone-webcam.rules\n"
                "sudo udevadm control --reload-rules\n"
                "sudo modprobe v4l2loopback\n"
-               "sudo udevadm trigger --action=change /sys/class/misc/v4l2loopback")
+               "sudo udevadm trigger --action=change /sys/class/misc/v4l2loopback\n"
+               "sudo setfacl -m u:$USER:rw /dev/v4l2loopback")
         .arg(modprobeOptions(), udevRule().trimmed());
 }
 
@@ -399,10 +400,28 @@ int runSetup(const QStringList &labels) {
                    &output);
     for (int attempt = 0; attempt < 20; ++attempt) {
         if (QFile::exists(QStringLiteral("/dev/v4l2loopback")))
-            return 0;
+            break;
         usleep(100000);
     }
-    return fail(QStringLiteral("the v4l2loopback control device didn't appear"));
+    if (!QFile::exists(QStringLiteral("/dev/v4l2loopback")))
+        return fail(QStringLiteral("the v4l2loopback control device didn't appear"));
+    // The udev trigger above is asynchronous: logind applies the
+    // uaccess ACL some time after this helper returns, and Folio
+    // checks access immediately — that race is exactly how setup
+    // "ran" yet Folio still couldn't create devices. Grant the
+    // invoking user the ACL directly so access is true on return;
+    // the udev rule keeps it true across reboots. Best effort:
+    // without setfacl, Folio waits for the uaccess ACL instead.
+    bool uidOk = false;
+    const uint uid = qEnvironmentVariable("PKEXEC_UID").toUInt(&uidOk);
+    const QString setfacl = QStandardPaths::findExecutable(QStringLiteral("setfacl"));
+    if (uidOk && uid > 0 && !setfacl.isEmpty())
+        runChecked(setfacl,
+                   {QStringLiteral("-m"),
+                    QStringLiteral("u:%1:rw").arg(uid),
+                    QStringLiteral("/dev/v4l2loopback")},
+                   &output);
+    return 0;
 }
 
 QString unitContents(const QString &executable) {
