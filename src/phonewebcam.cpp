@@ -100,6 +100,27 @@ bool setupNeeded(const QStringList &labels, const QMap<QString, QString> &device
         || !missingLabels(labels, devices).isEmpty();
 }
 
+bool selectionSetupNeeded(const QStringList &selectedLabels,
+                          const QStringList &allLabels,
+                          const QMap<QString, QString> &devices) {
+    if (setupNeeded(selectedLabels, devices))
+        return true;
+    const QSet<QString> present(devices.constBegin(), devices.constEnd());
+    for (const QString &label : allLabels)
+        if (!selectedLabels.contains(label) && present.contains(label))
+            return true;
+    return false;
+}
+
+int defaultCamera(const QList<CameraInfo> &cameras) {
+    for (int i = 0; i < cameras.size(); ++i)
+        if (cameras.at(i).facing == QStringLiteral("front"))
+            return i;
+    return cameras.isEmpty() ? -1 : 0;
+}
+
+bool alwaysOn(const Config &config) { return config.cameras.size() == 1; }
+
 QString modprobeOptions(const QStringList &labels) {
     // High video numbers, so a real webcam plugged in later keeps
     // the low ones apps default to.
@@ -323,7 +344,7 @@ QString Switch::update(const QSet<QString> &held) {
         return m_active;
     }
     m_idleTicks = 0;
-    if (candidate != m_active && m_heldTicks.value(candidate) >= 2)
+    if (candidate != m_active)
         m_active = candidate;
     return m_active;
 }
@@ -434,8 +455,12 @@ private:
             m_config = config;
             m_switch = Switch({});
             m_missingReported.clear();
-            log(QStringLiteral("offering %1's %2 cameras").arg(m_config.name)
-                    .arg(m_config.cameras.size()));
+            log(alwaysOn(config)
+                    ? QStringLiteral("offering %1's %2, always on")
+                          .arg(m_config.name, config.cameras.first().label)
+                    : QStringLiteral("offering %1's %2 cameras, on demand")
+                          .arg(m_config.name)
+                          .arg(m_config.cameras.size()));
         }
         m_configModified = QFileInfo(m_configFile).lastModified();
         return true;
@@ -483,17 +508,25 @@ private:
             if (!wasActive.isEmpty() && !deviceList.contains(wasActive))
                 stopProducer();
         }
-        QSet<qint64> exclude{QCoreApplication::applicationPid()};
-        if (m_producer)
-            exclude << m_producer->processId();
-        const QSet<QString> held = consumerDevices(
-            QStringLiteral("/proc"),
-            QSet<QString>(deviceList.constBegin(), deviceList.constEnd()), exclude);
-        if (held.isEmpty()) {
-            m_attempts = 0;
-            m_gaveUp = false;
+        QString desired;
+        if (alwaysOn(m_config)) {
+            // The one enabled camera streams until the service
+            // stops, so its format is already set when an app opens
+            // it. No consumer scan either: nobody's pick matters.
+            desired = present.value(m_config.cameras.first().label);
+        } else {
+            QSet<qint64> exclude{QCoreApplication::applicationPid()};
+            if (m_producer)
+                exclude << m_producer->processId();
+            const QSet<QString> held = consumerDevices(
+                QStringLiteral("/proc"),
+                QSet<QString>(deviceList.constBegin(), deviceList.constEnd()), exclude);
+            if (held.isEmpty()) {
+                m_attempts = 0;
+                m_gaveUp = false;
+            }
+            desired = m_switch.update(held);
         }
-        const QString desired = m_switch.update(held);
         if (desired == m_producerDevice)
             return;
         stopProducer();
@@ -504,7 +537,8 @@ private:
     void startProducer(const QString &device, const QMap<QString, QString> &present) {
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         if (m_gaveUp || now < m_cooldownUntil) {
-            m_switch.producerDied();
+            if (!alwaysOn(m_config))
+                m_switch.producerDied();
             return;
         }
         QString label = present.key(device);
@@ -559,13 +593,22 @@ private:
                         // death is a new incident, not a retry loop.
                         if (QDateTime::currentMSecsSinceEpoch() - m_producerStarted > 30000)
                             m_attempts = 0;
-                        if (++m_attempts >= 5) {
+                        ++m_attempts;
+                        if (alwaysOn(m_config)) {
+                            // The one camera is the webcam until
+                            // Stop Webcam: keep bringing it back,
+                            // backing off so a phone that's gone
+                            // isn't hammered.
+                            m_cooldownUntil = QDateTime::currentMSecsSinceEpoch()
+                                + qMin(30000, 3000 * m_attempts);
+                        } else if (m_attempts >= 5) {
                             log(QStringLiteral("giving up until the camera is picked again"));
                             m_gaveUp = true;
+                            m_switch.producerDied();
                         } else {
                             m_cooldownUntil = QDateTime::currentMSecsSinceEpoch() + 3000;
+                            m_switch.producerDied();
                         }
-                        m_switch.producerDied();
                     }
                     delete tail;
                     m_producer->deleteLater();

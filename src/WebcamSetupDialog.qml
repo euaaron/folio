@@ -1,28 +1,41 @@
 import QtQuick
 import QtQuick.Layouts
 
-// The first time a phone is used as a webcam — or a different
-// phone, with different cameras — its cameras need virtual webcam
-// devices named for it. That's one admin step: this dialog explains
-// it, and confirming runs it through a pkexec prompt, after which
-// the service turns on by itself.
+// Turning the phone webcam on: pick which cameras to enable. One
+// enabled camera (the default, a front one) streams until Stop
+// Webcam, so apps always open a device that already has a format.
+// Several rotate on demand — only one can run at a time — which
+// can leave an app staring at a black or white picture, so the
+// dialog warns. Confirming creates exactly the enabled cameras'
+// virtual devices through one pkexec prompt when they don't
+// already match, then turns the service on by itself.
 FolioDialog {
     id: dialog
 
     property string phoneName: ""
     property var labels: []
+    property var selected: []
+    property var present: []
     property string problem: ""
     property bool settingUp: false
 
-    title: qsTr("Set up phone webcam")
+    readonly property int enabledCount: selected.filter(on => on).length
+    // The virtual devices already match the selection exactly:
+    // no administrator step this time.
+    readonly property bool devicesMatch: labels.every(
+        (label, index) => selected[index] === present.includes(label))
+
+    title: qsTr("Use as Webcam")
     visible: phoneName.length > 0
     onScrimClicked: close()
 
-    function open(name, cameraLabels) {
+    function open(name, cameraLabels, checked, presentLabels) {
         problem = ""
         settingUp = false
         phoneName = name
         labels = cameraLabels
+        present = presentLabels
+        selected = cameraLabels.map((label, index) => checked.includes(index))
     }
     function close() {
         if (settingUp)
@@ -30,14 +43,18 @@ FolioDialog {
         places.cancelWebcamSetup()
         phoneName = ""
         labels = []
+        selected = []
+        present = []
         problem = ""
     }
     function submit() {
-        if (settingUp)
+        if (settingUp || enabledCount === 0)
             return
         settingUp = true
         problem = ""
-        places.confirmWebcamSetup()
+        const indices = []
+        selected.forEach((on, index) => { if (on) indices.push(index) })
+        places.confirmWebcamSetup(indices)
     }
 
     Connections {
@@ -49,6 +66,8 @@ FolioDialog {
             if (ok) {
                 dialog.phoneName = ""
                 dialog.labels = []
+                dialog.selected = []
+                dialog.present = []
             } else {
                 dialog.problem = message
             }
@@ -62,7 +81,7 @@ FolioDialog {
         horizontalAlignment: Text.AlignLeft
         color: theme.foreground
         lineHeight: 1.3
-        text: qsTr("%1's cameras will appear in other apps as:").arg(dialog.phoneName)
+        text: qsTr("Which of %1's cameras should appear in other apps?").arg(dialog.phoneName)
         wrapMode: Text.Wrap
     }
     Rectangle {
@@ -77,12 +96,18 @@ FolioDialog {
             spacing: 6
             Repeater {
                 model: dialog.labels
-                FolioText {
+                FolioCheckBox {
                     required property string modelData
+                    required property int index
                     Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignLeft
-                    color: theme.brightForeground
                     text: modelData
+                    checked: dialog.selected[index] === true
+                    enabled: !dialog.settingUp
+                    onToggled: {
+                        const next = dialog.selected.slice()
+                        next[index] = checked
+                        dialog.selected = next
+                    }
                 }
             }
         }
@@ -90,9 +115,28 @@ FolioDialog {
     FolioText {
         Layout.fillWidth: true
         horizontalAlignment: Text.AlignLeft
+        visible: dialog.enabledCount === 1
         color: theme.foreground
         lineHeight: 1.3
-        text: qsTr("Creating those virtual webcam devices is a one-time step that needs administrator permission. Folio asks once, then turns the webcam service on.")
+        text: qsTr("One camera stays on until you choose Stop Webcam, so apps always find it ready.")
+        wrapMode: Text.Wrap
+    }
+    FolioText {
+        Layout.fillWidth: true
+        horizontalAlignment: Text.AlignLeft
+        visible: dialog.enabledCount > 1
+        color: theme.yellow
+        lineHeight: 1.3
+        text: qsTr("With several cameras enabled, only one runs at a time and Folio switches to whichever an app picks. That can leave an app with a black or white picture; one camera is more reliable.")
+        wrapMode: Text.Wrap
+    }
+    FolioText {
+        Layout.fillWidth: true
+        horizontalAlignment: Text.AlignLeft
+        visible: !dialog.devicesMatch
+        color: theme.foreground
+        lineHeight: 1.3
+        text: qsTr("Creating the virtual webcam devices needs administrator permission. Folio asks once, then turns the webcam service on.")
         wrapMode: Text.Wrap
     }
     FolioText {
@@ -113,9 +157,9 @@ FolioDialog {
         },
         PlainButton {
             width: Math.min(implicitWidth, dialog.actionsWidth)
-            text: dialog.settingUp ? qsTr("Setting up…") : qsTr("Set up")
+            text: dialog.settingUp ? qsTr("Setting up…") : qsTr("Turn on")
             primary: true
-            enabled: !dialog.settingUp
+            enabled: !dialog.settingUp && dialog.enabledCount > 0
             onClicked: dialog.submit()
         }
     ]

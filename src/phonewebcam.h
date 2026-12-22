@@ -7,15 +7,18 @@
 #include <QString>
 #include <QStringList>
 
-// The phone-as-webcam service: every camera the phone has is a
-// v4l2loopback device other apps list as a webcam ("SM S928B Front",
-// "SM S928B Back", …), and a systemd user service — this same binary,
-// `folio phone-webcam` — watches those devices. When an app opens
-// one, the service streams that camera into it with scrcpy, no
-// window; when the app lets go, or picks another camera, the stream
-// stops or switches. The service outlives Folio, so the cameras stay
-// on offer with Folio closed. Folio's menu entry only turns the
-// service on and off and writes its config and unit.
+// The phone-as-webcam service: the cameras the person enables in
+// Folio's setup dialog are v4l2loopback devices other apps list as
+// webcams ("SM S928B Front", "SM S928B Back", …), and a systemd user
+// service — this same binary, `folio phone-webcam` — feeds them
+// with scrcpy, no window. One enabled camera streams all the time
+// until Stop Webcam: a consumer that opens a loopback device before
+// any producer has set its format negotiates a dummy format (or
+// fails STREAMON outright) and may never recover, so on-demand
+// starting is exactly what breaks. Several enabled cameras rotate
+// on demand instead — Android opens one camera at a time — which
+// the dialog warns can hit that same race. The service outlives
+// Folio, so the cameras stay on offer with Folio closed.
 namespace PhoneWebcam {
 
 // One camera as scrcpy lists it, before it has a loopback label.
@@ -75,6 +78,23 @@ bool validLabel(const QString &label);
 // regenerates them. Nothing assumes a particular phone.
 bool setupNeeded(const QStringList &labels, const QMap<QString, QString> &devices);
 
+// Whether the loopbacks must be (re)created for a camera selection:
+// a selected label missing, or an unselected one of this phone's
+// labels still on offer — apps would list a camera the service
+// never feeds. Only the enabled cameras get devices.
+bool selectionSetupNeeded(const QStringList &selectedLabels,
+                          const QStringList &allLabels,
+                          const QMap<QString, QString> &devices);
+
+// The camera enabled by default in the setup dialog: the first
+// front one (a webcam faces the person), else the first camera.
+// -1 when the phone has none.
+int defaultCamera(const QList<CameraInfo> &cameras);
+
+// One enabled camera streams until the service stops; several
+// rotate by which one an app holds open.
+bool alwaysOn(const Config &config);
+
 // The modprobe options line creating one loopback per label: high
 // video numbers so real webcams keep theirs, exclusive_caps=0 so
 // apps list the cameras before anything streams into them.
@@ -115,12 +135,13 @@ QStringList scrcpyArguments(const QString &serial, const QString &cameraId,
                             const QString &device);
 
 // Which camera should be streaming, given which devices apps hold
-// open, one update a second. A device must be held two updates
-// running before its camera starts (apps probing every camera at
-// once hold each only briefly), the most recently picked wins when
-// several are held (switching camera in the app), and the stream
-// stops after three updates with nothing held. Android opens one
-// camera at a time, so at most one streams.
+// open, one update a second. The most recently picked held device
+// wins (switching camera in the app), starting at the first update
+// that sees it held — every second of delay is a second the app
+// sits on a formatless device — and the stream stops after three
+// updates with nothing held. Android opens one camera at a time,
+// so at most one streams. Only used with several cameras enabled;
+// a single one is always on.
 class Switch {
 public:
     explicit Switch(QStringList devices);

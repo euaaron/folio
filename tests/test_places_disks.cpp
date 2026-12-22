@@ -1596,24 +1596,41 @@ private slots:
         QCOMPARE(PhoneWebcam::consumerDevices(proc.path(), ours, {100, 101}),
                  QSet<QString>({"/dev/video11", "/dev/video12"}));
 
-        // The switch: two held seconds to start (probing is brief),
-        // the newest pick wins, three idle seconds to stop.
+        // Selection: one front camera by default, setup only when
+        // the devices don't match the enabled set exactly — an
+        // unselected camera still on offer counts as a mismatch,
+        // so apps never list a camera nothing feeds.
+        QCOMPARE(PhoneWebcam::defaultCamera(infos), 1);
+        QCOMPARE(PhoneWebcam::defaultCamera({{"0", "back"}}), 0);
+        QCOMPARE(PhoneWebcam::defaultCamera({}), -1);
+        QVERIFY(!PhoneWebcam::selectionSetupNeeded(labels, labels, matching));
+        QVERIFY(PhoneWebcam::selectionSetupNeeded({"SM S928B Front"}, labels, matching));
+        QVERIFY(!PhoneWebcam::selectionSetupNeeded(
+            {"SM S928B Front"}, labels, {{"/dev/video10", "SM S928B Front"}}));
+        QVERIFY(PhoneWebcam::selectionSetupNeeded({"SM S928B Front"}, labels, {}));
+        // One enabled camera is always on; several rotate.
+        PhoneWebcam::Config single = config;
+        single.cameras = {config.cameras.at(1)};
+        QVERIFY(PhoneWebcam::alwaysOn(single));
+        QVERIFY(!PhoneWebcam::alwaysOn(config));
+
+        // The switch (several cameras): starts the first update a
+        // device is held, the newest pick wins, three idle seconds
+        // to stop.
         PhoneWebcam::Switch webcamSwitch({"/dev/video10", "/dev/video11"});
-        QCOMPARE(webcamSwitch.update({"/dev/video10"}), QString());
         QCOMPARE(webcamSwitch.update({"/dev/video10"}), QString("/dev/video10"));
         // Picking Front while Back streams switches to Front.
         QCOMPARE(webcamSwitch.update({"/dev/video10", "/dev/video11"}),
-                 QString("/dev/video10"));
+                 QString("/dev/video11"));
         QCOMPARE(webcamSwitch.update({"/dev/video11"}), QString("/dev/video11"));
         // Letting go stops after the grace, not at once.
         QCOMPARE(webcamSwitch.update({}), QString("/dev/video11"));
         QCOMPARE(webcamSwitch.update({}), QString("/dev/video11"));
         QCOMPARE(webcamSwitch.update({}), QString());
-        // A producer that died must earn its restart.
-        QCOMPARE(webcamSwitch.update({"/dev/video11"}), QString());
+        // A producer that died restarts while still picked.
         QCOMPARE(webcamSwitch.update({"/dev/video11"}), QString("/dev/video11"));
         webcamSwitch.producerDied();
-        QCOMPARE(webcamSwitch.update({"/dev/video11"}), QString());
+        QCOMPARE(webcamSwitch.update({"/dev/video11"}), QString("/dev/video11"));
     }
 
     void adbWirelessDiscoveryAndRows()

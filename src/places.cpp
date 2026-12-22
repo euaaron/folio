@@ -1419,6 +1419,8 @@ struct WebcamToggle {
     QByteArray configJson = {};
     QStringList labels = {};
     QString phoneName = {};
+    QVariantList checked = {};
+    QStringList present = {};
     bool needsSetup = false;
 };
 
@@ -1442,7 +1444,8 @@ void Places::toggleWebcam(const QVariantMap &row) {
         if (result.needsSetup) {
             m_pendingWebcamConfig = result.configJson;
             m_pendingWebcamLabels = result.labels;
-            emit webcamSetupNeeded(result.phoneName, result.labels);
+            emit webcamSetupNeeded(result.phoneName, result.labels, result.checked,
+                                   result.present);
         } else if (!result.error.isEmpty()) {
             emit failed(result.error);
         }
@@ -1516,14 +1519,28 @@ void Places::toggleWebcam(const QVariantMap &row) {
         result.configJson = PhoneWebcam::configJson(config);
         result.labels = labels;
         result.phoneName = phoneName;
-        // First use of this phone as a webcam — or a different
-        // phone than last time: the virtual devices don't match
-        // its cameras yet, so ask before the one admin step.
-        if (PhoneWebcam::setupNeeded(labels, PhoneWebcam::videoDevices())) {
-            result.needsSetup = true;
-            return result;
+        // Which cameras start checked: last time's selection for
+        // this same phone, else one front camera. One enabled
+        // camera is the reliable default — it streams until Stop
+        // Webcam, so apps never open a formatless device.
+        QFile previous(PhoneWebcam::configPath());
+        PhoneWebcam::Config previousConfig;
+        if (previous.open(QIODevice::ReadOnly)
+            && PhoneWebcam::parseConfig(previous.readAll(), &previousConfig)
+            && previousConfig.serial == hardwareSerial) {
+            for (const PhoneWebcam::Camera &camera : previousConfig.cameras) {
+                const int index = labels.indexOf(camera.label);
+                if (index >= 0)
+                    result.checked << index;
+            }
         }
-        result.error = enableWebcamService(result.configJson);
+        if (result.checked.isEmpty())
+            result.checked << PhoneWebcam::defaultCamera(infos);
+        const QMap<QString, QString> devices = PhoneWebcam::videoDevices();
+        for (const QString &label : labels)
+            if (!PhoneWebcam::missingLabels({label}, devices).size())
+                result.present << label;
+        result.needsSetup = true;
         return result;
     }));
 }
@@ -1533,13 +1550,30 @@ void Places::cancelWebcamSetup() {
     m_pendingWebcamLabels.clear();
 }
 
-void Places::confirmWebcamSetup() {
-    if (m_pendingWebcamConfig.isEmpty() || m_pendingWebcamLabels.isEmpty()) {
+void Places::confirmWebcamSetup(const QVariantList &selected) {
+    PhoneWebcam::Config config;
+    if (!PhoneWebcam::parseConfig(m_pendingWebcamConfig, &config)
+        || m_pendingWebcamLabels.isEmpty()) {
         emit webcamSetupFinished(false, tr("Nothing to set up."));
         return;
     }
-    const QByteArray configJson = m_pendingWebcamConfig;
-    const QStringList labels = m_pendingWebcamLabels;
+    const QStringList allLabels = m_pendingWebcamLabels;
+    QList<PhoneWebcam::Camera> enabled;
+    QStringList labels;
+    for (const QVariant &index : selected) {
+        const int camera = index.toInt();
+        if (camera >= 0 && camera < config.cameras.size()
+            && !labels.contains(config.cameras.at(camera).label)) {
+            enabled << config.cameras.at(camera);
+            labels << config.cameras.at(camera).label;
+        }
+    }
+    if (enabled.isEmpty()) {
+        emit webcamSetupFinished(false, tr("Enable at least one camera."));
+        return;
+    }
+    config.cameras = enabled;
+    const QByteArray configJson = PhoneWebcam::configJson(config);
     cancelWebcamSetup();
     auto *watcher = new QFutureWatcher<QString>(this);
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
@@ -1548,7 +1582,12 @@ void Places::confirmWebcamSetup() {
         emit webcamChanged();
         emit webcamSetupFinished(error.isEmpty(), error);
     });
-    watcher->setFuture(QtConcurrent::run([configJson, labels]() -> QString {
+    watcher->setFuture(QtConcurrent::run([configJson, labels, allLabels]() -> QString {
+        // The enabled cameras' devices already match exactly:
+        // nothing to create, no admin prompt.
+        if (!PhoneWebcam::selectionSetupNeeded(labels, allLabels,
+                                               PhoneWebcam::videoDevices()))
+            return enableWebcamService(configJson);
         const QString pkexec = QStandardPaths::findExecutable(QStringLiteral("pkexec"));
         if (pkexec.isEmpty())
             return Places::tr("pkexec isn't installed, so Folio can't set up the "

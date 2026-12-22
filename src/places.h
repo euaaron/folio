@@ -98,18 +98,18 @@ public:
     // or dying at once (USB debugging off, this computer not yet
     // authorized on the phone), says so through `failed`.
     Q_INVOKABLE void controlDevice(const QVariantMap &row, bool screenOff);
-    // Turns the phone-webcam service on or off. On: every camera
-    // the phone has becomes a webcam other apps list by name, and
-    // the systemd user service (this binary, `folio phone-webcam`)
-    // streams whichever one an app picks, windowless, for as long
-    // as it's picked — with Folio closed, too. Off stops and
-    // disables the service. The first time a phone is used this
-    // way — or a different phone, with different cameras — the
-    // virtual devices don't match yet: `webcamSetupNeeded` asks,
-    // and confirmWebcamSetup creates them through one pkexec
-    // prompt. No phone or camera count is assumed.
+    // Turns the phone-webcam service on or off. On asks which of
+    // the phone's cameras to enable (`webcamSetupNeeded`, one front
+    // camera checked by default): the enabled ones become webcams
+    // other apps list by name, fed windowless by the systemd user
+    // service (this binary, `folio phone-webcam`) with Folio closed,
+    // too — a single enabled camera streams until Stop Webcam,
+    // several rotate by which one an app picks. Confirming creates
+    // exactly the enabled cameras' virtual devices through one
+    // pkexec prompt when they don't already match. Off stops and
+    // disables the service. No phone or camera count is assumed.
     Q_INVOKABLE void toggleWebcam(const QVariantMap &row);
-    Q_INVOKABLE void confirmWebcamSetup();
+    Q_INVOKABLE void confirmWebcamSetup(const QVariantList &selected);
     Q_INVOKABLE void cancelWebcamSetup();
     // Whether the service is running, for the menu entry's label.
     Q_INVOKABLE bool webcamRunning(const QVariantMap &row) const;
@@ -323,9 +323,12 @@ signals:
     // The webcam service started or stopped; menus re-ask
     // webcamRunning.
     void webcamChanged();
-    // This phone's cameras need virtual devices set up first;
-    // `labels` is what apps will list them as.
-    void webcamSetupNeeded(const QString &phoneName, const QStringList &labels);
+    // Turning the webcam on: pick which cameras to enable.
+    // `labels` is what apps will list them as, `checked` the
+    // indices enabled by default, `present` the labels that
+    // already have a virtual device.
+    void webcamSetupNeeded(const QString &phoneName, const QStringList &labels,
+                           const QVariantList &checked, const QStringList &present);
     void webcamSetupFinished(bool ok, const QString &message);
     // A forceWrite remount landed at `root`; panes that left for it may
     // come back to `returnPath` (the same folder, writable or not).
@@ -385,7 +388,8 @@ private:
     bool writeBookmarks(const QList<FolioBookmark> &bookmarks);
     QString userDirectory(int location, const QString &fallback) const;
 
-    // The webcam config waiting on its one-time setup dialog.
+    // The webcam config (all the phone's cameras) waiting on its
+    // selection dialog; confirming keeps only the enabled ones.
     QByteArray m_pendingWebcamConfig;
     QStringList m_pendingWebcamLabels;
     QString m_home;

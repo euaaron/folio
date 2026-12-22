@@ -81,7 +81,7 @@ FolioMenu {
     FolioMenuItem {
         shown: driveMenu.android
         text: driveMenu.webcamOn ? qsTr("Stop Webcam") : qsTr("Use as Webcam")
-        tip: qsTr("The phone's cameras become webcams other apps list; whichever one an app picks streams, with no window, even with Folio closed.")
+        tip: qsTr("Pick which of the phone's cameras become webcams other apps list. One stays on until Stop Webcam, with no window, even with Folio closed.")
         onTriggered: places.toggleWebcam(driveMenu.drive)
     }
     FolioMenuItem {
