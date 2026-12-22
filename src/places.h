@@ -185,13 +185,19 @@ public:
     // ones first with how they're let go of, then unmounted ones with
     // their URI as "volume" to mount. One row per URI: GVfs also reports
     // shadow mounts of the same device, which are not separate rows. An
-    // Apple device is one row for both its AFC volumes (media, and app
-    // documents on port 3): its path is a staging folder under
-    // `runtimeDir` holding Media and Apps links to the two mounts, and
-    // it keeps its "volume" while either mount is still missing, so a
-    // click completes the pair before opening the staging folder.
+    // Apple device is one row for all its volumes — AFC app documents
+    // (port 3), AFC media when GVfs offers it, and the same device as a
+    // PTP camera (gphoto2), which is how its photos and storage size
+    // are reached: its path is a staging folder under `runtimeDir`
+    // holding Media and Apps links, and it keeps its "volume" while a
+    // mount is still missing, so a click completes the set first.
     static QVariantList gvfsDevices(const QList<GvfsVolume> &volumes,
                                     const QString &runtimeDir = {});
+    // The Apple device a URI belongs to, normalized so its AFC and
+    // gphoto2 spellings match (afc://00008112-0016…/ is the camera
+    // gphoto2://Apple_Inc._iPad_000081120016…/), or empty for a
+    // device that isn't Apple's.
+    static QString appleDeviceKey(const QString &uri);
     // The sidebar glyph: a camera for PTP, a phone for the rest, unless
     // GIO's own icon says the PTP device is a phone.
     static QString gvfsGlyph(const QString &uri, const QStringList &icons);

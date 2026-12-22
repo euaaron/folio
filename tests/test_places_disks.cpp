@@ -1373,6 +1373,56 @@ private slots:
         QCOMPARE(ready.at(0).toMap().value("mounts").toStringList().size(), 2);
     }
 
+    void gvfsDevicesGroupAppleCameraWithAfc()
+    {
+        // The same iPad as AFC documents and as a gphoto2 camera is
+        // one row, named by AFC, with the camera mount as its Media:
+        // GVfs offers no AFC media volume for it, and the camera is
+        // where photos and the storage size live. The UDID spellings
+        // differ only by the dash AFC keeps.
+        QCOMPARE(Places::appleDeviceKey("afc://00008112-00160986342BC01E:3/"),
+                 QString("0000811200160986342bc01e"));
+        QCOMPARE(Places::appleDeviceKey(
+                     "gphoto2://Apple_Inc._iPad_0000811200160986342BC01E/"),
+                 QString("0000811200160986342bc01e"));
+        QVERIFY(Places::appleDeviceKey("gphoto2://[usb:001,005]/").isEmpty());
+        QVERIFY(Places::appleDeviceKey("mtp://SAMSUNG_Android_RQCXA08VBFB/").isEmpty());
+
+        const QList<Places::GvfsVolume> volumes{
+            {"afc://00008112-00160986342BC01E:3/", "Documents on Aaron's iPad",
+             "/run/user/1000/gvfs/afc:host=00008112-00160986342BC01E,port=3", {"phone"},
+             false, true},
+            {"gphoto2://Apple_Inc._iPad_0000811200160986342BC01E/", "iPad",
+             "/run/user/1000/gvfs/gphoto2:host=Apple_Inc._iPad_0000811200160986342BC01E",
+             {"camera-photo"}, true, true},
+        };
+        const QVariantList rows = Places::gvfsDevices(volumes, "/run/user/1000");
+        QCOMPARE(rows.size(), 1);
+        const QVariantMap ipad = rows.at(0).toMap();
+        QCOMPARE(ipad.value("name").toString(), QString("Aaron's iPad"));
+        QCOMPARE(ipad.value("icon").toString(), QString("phone"));
+        QCOMPARE(ipad.value("cameraUri").toString(),
+                 QString("gphoto2://Apple_Inc._iPad_0000811200160986342BC01E/"));
+        QCOMPARE(ipad.value("mediaPath").toString(),
+                 QString("/run/user/1000/gvfs/gphoto2:host=Apple_Inc._iPad_"
+                         "0000811200160986342BC01E"));
+        QCOMPARE(ipad.value("mounts").toStringList().size(), 2);
+        QVERIFY(!ipad.contains("volume"));
+
+        // A different Apple device's camera is its own row, and an
+        // Apple camera alone (locked, no AFC yet) is a phone row.
+        const QList<Places::GvfsVolume> other{
+            {"afc://00008112-00160986342BC01E:3/", "Documents on Aaron's iPad", {},
+             {"phone"}, false, false},
+            {"gphoto2://Apple_Inc._iPhone_00008110000A1B2C3D4E5F6A/", "iPhone", {},
+             {"camera-photo"}, false, false},
+        };
+        const QVariantList separate = Places::gvfsDevices(other, "/run/user/1000");
+        QCOMPARE(separate.size(), 2);
+        QCOMPARE(separate.at(1).toMap().value("name").toString(), QString("iPhone"));
+        QCOMPARE(separate.at(1).toMap().value("icon").toString(), QString("phone"));
+    }
+
     void placesFilterUDisksVolumesAndNamePartitions()
     {
         const QString at = "/org/freedesktop/UDisks2/block_devices/";

@@ -635,12 +635,40 @@ bool Places::isGvfsDeviceUri(const QString &uri) {
     return scheme == "mtp" || scheme == "afc" || scheme == "gphoto2";
 }
 
+QString Places::appleDeviceKey(const QString &uri) {
+    const QUrl url(uri);
+    QString device;
+    if (url.scheme() == "afc") {
+        device = url.host();
+    } else if (url.scheme() == "gphoto2"
+               && url.host().contains(QStringLiteral("apple"), Qt::CaseInsensitive)) {
+        // gphoto2 names an Apple device for its maker, model and UDID:
+        // Apple_Inc._iPad_0000811200160986342BC01E.
+        device = url.host().section(QLatin1Char('_'), -1);
+    } else {
+        return {};
+    }
+    QString key;
+    for (const QChar character : device)
+        if (character.isLetterOrNumber())
+            key += character.toLower();
+    // A UDID is hex, 24 digits on newer devices, 40 on older ones;
+    // anything shorter or non-hex is some other device's serial.
+    const bool hex = std::all_of(key.begin(), key.end(), [](const QChar character) {
+        return character.isDigit() || (character >= 'a' && character <= 'f');
+    });
+    return key.size() >= 16 && hex ? key : QString();
+}
+
 QString Places::gvfsGlyph(const QString &uri, const QStringList &icons) {
     const bool phoneIcon = std::any_of(icons.begin(), icons.end(), [](const QString &icon) {
         return icon.startsWith("phone");
     });
-    return QUrl(uri).scheme() == "gphoto2" && !phoneIcon ? QStringLiteral("camera")
-                                                          : QStringLiteral("phone");
+    // An iPhone or iPad on its own (locked, so no AFC yet) is still a
+    // phone, not a camera.
+    return QUrl(uri).scheme() == "gphoto2" && !phoneIcon && appleDeviceKey(uri).isEmpty()
+               ? QStringLiteral("camera")
+               : QStringLiteral("phone");
 }
 
 QString Places::afcDeviceName(const QString &name) {
@@ -687,9 +715,18 @@ QVariantList Places::gvfsDevices(const QList<GvfsVolume> &volumes, const QString
         seen.insert(volume.uri);
         devices << volume;
     }
+    // Apple devices GVfs knows over AFC: their gphoto2 camera volume
+    // is the same iPad, not a second row.
+    QSet<QString> appleDevices;
+    for (const GvfsVolume &volume : devices)
+        if (QUrl(volume.uri).scheme() == "afc")
+            appleDevices.insert(appleDeviceKey(volume.uri));
+    appleDevices.remove(QString());
     QSet<QString> grouped;
     for (const GvfsVolume &volume : devices) {
         const QUrl url(volume.uri);
+        if (url.scheme() == "gphoto2" && appleDevices.contains(appleDeviceKey(volume.uri)))
+            continue;
         if (url.scheme() != "afc") {
             const bool isMounted = !volume.path.isEmpty();
             const QString name = volume.name.isEmpty() ? url.host() : volume.name;
@@ -714,17 +751,22 @@ QVariantList Places::gvfsDevices(const QList<GvfsVolume> &volumes, const QString
             }
             continue;
         }
-        // One row per Apple device: its media volume and its app
-        // documents (port 3) are the same iPad, opened through a
-        // staging folder with Media and Apps links to the two mounts.
+        // One row per Apple device: its app documents (AFC port 3),
+        // its media (AFC, or the same device as a gphoto2 camera when
+        // GVfs offers no AFC media volume) are the same iPad, opened
+        // through a staging folder with Media and Apps links.
         const QString deviceKey = url.host().toLower();
         if (grouped.contains(deviceKey))
             continue;
         grouped.insert(deviceKey);
         const GvfsVolume *media = nullptr;
         const GvfsVolume *apps = nullptr;
+        const GvfsVolume *camera = nullptr;
         for (const GvfsVolume &candidate : devices) {
             const QUrl candidateUrl(candidate.uri);
+            if (candidateUrl.scheme() == "gphoto2"
+                && appleDeviceKey(candidate.uri) == appleDeviceKey(volume.uri))
+                camera = &candidate;
             if (candidateUrl.scheme() != "afc" || candidateUrl.host().toLower() != deviceKey)
                 continue;
             if (candidateUrl.port() == 3)
@@ -738,14 +780,21 @@ QVariantList Places::gvfsDevices(const QList<GvfsVolume> &volumes, const QString
                                                        : url.host();
         if (name.isEmpty())
             name = url.host();
-        const QString mediaPath = media ? media->path : QString();
+        const QString cameraPath = camera ? camera->path : QString();
+        // Media is the AFC media mount, or the camera mount standing
+        // in for it: photos live behind gphoto2 either way.
+        const QString mediaPath = media && !media->path.isEmpty() ? media->path : cameraPath;
         const QString appsPath = apps ? apps->path : QString();
         const bool anyMounted = !mediaPath.isEmpty() || !appsPath.isEmpty();
-        const bool allMounted = (!media || !mediaPath.isEmpty()) && (!apps || !appsPath.isEmpty());
-        const bool canUnmount = (media && !mediaPath.isEmpty() && media->canUnmount)
-                                || (apps && !appsPath.isEmpty() && apps->canUnmount);
-        const bool canEject = (media && !mediaPath.isEmpty() && media->canEject)
-                              || (apps && !appsPath.isEmpty() && apps->canEject);
+        const bool allMounted = (!media || !media->path.isEmpty())
+                                && (!apps || !appsPath.isEmpty())
+                                && (!camera || !cameraPath.isEmpty());
+        const bool canUnmount = (media && !media->path.isEmpty() && media->canUnmount)
+                                || (apps && !appsPath.isEmpty() && apps->canUnmount)
+                                || (camera && !cameraPath.isEmpty() && camera->canUnmount);
+        const bool canEject = (media && !media->path.isEmpty() && media->canEject)
+                              || (apps && !appsPath.isEmpty() && apps->canEject)
+                              || (camera && !cameraPath.isEmpty() && camera->canEject);
         const QString stagingPath = afcStagingPath(runtimeDir, identity);
         QVariantMap row{{"name", name},
                         {"path", anyMounted ? (stagingPath.isEmpty()
@@ -762,13 +811,17 @@ QVariantList Places::gvfsDevices(const QList<GvfsVolume> &volumes, const QString
                         {"volumeKey", QString()},
                         {"mediaUri", media ? media->uri : QString()},
                         {"appsUri", apps ? apps->uri : QString()},
+                        {"cameraUri", camera ? camera->uri : QString()},
                         {"mediaPath", mediaPath},
-                        {"appsPath", appsPath}};
+                        {"appsPath", appsPath},
+                        {"cameraPath", cameraPath}};
         QStringList mounts;
-        if (!mediaPath.isEmpty())
-            mounts << mediaPath;
+        if (media && !media->path.isEmpty())
+            mounts << media->path;
         if (!appsPath.isEmpty())
             mounts << appsPath;
+        if (!cameraPath.isEmpty() && !mounts.contains(cameraPath))
+            mounts << cameraPath;
         if (anyMounted)
             row.insert("mounts", mounts);
         // Kept while a mount is missing, so clicking the row completes
@@ -1118,9 +1171,13 @@ QVariantMap Places::readDeviceInfo(const QVariantMap &row) {
     };
 
     if (kind == "afc") {
-        // The two AFC volumes are the partitions: Media and Apps, as
-        // the staging folder names them.
-        const QString mediaUri = row.value("mediaUri").toString();
+        // Media and Apps, as the staging folder names them. Media's
+        // size comes from the camera volume when there is no AFC
+        // media volume: gphoto2 reports the whole storage, where the
+        // AFC documents volume can't say how big the device is.
+        const QString mediaUri = row.value("mediaUri").toString().isEmpty()
+                                     ? row.value("cameraUri").toString()
+                                     : row.value("mediaUri").toString();
         const QString appsUri = row.value("appsUri").toString();
         if (!mediaUri.isEmpty())
             partitions << gvfsPartition(tr("Media"), mediaUri,
@@ -1425,7 +1482,8 @@ void Places::mountGvfs(const QString &uri) {
         const QVariantMap candidate = d.toMap();
         if (candidate.value("identity").toString() == uri
             || candidate.value("mediaUri").toString() == uri
-            || candidate.value("appsUri").toString() == uri) {
+            || candidate.value("appsUri").toString() == uri
+            || candidate.value("cameraUri").toString() == uri) {
             row = candidate;
             break;
         }
@@ -1439,7 +1497,8 @@ void Places::mountGvfs(const QString &uri) {
     }
     const QString identity = row.value("identity").toString();
     const bool appleDevice = !row.value("mediaUri").toString().isEmpty()
-                             || !row.value("appsUri").toString().isEmpty();
+                             || !row.value("appsUri").toString().isEmpty()
+                             || !row.value("cameraUri").toString().isEmpty();
     if (!appleDevice) {
         if (!row.value("path").toString().isEmpty()) {
             emit mounted(uri, row.value("path").toString(), uri, {});
@@ -1454,10 +1513,18 @@ void Places::mountGvfs(const QString &uri) {
     // mounted is kept, and the staging folder opens with what worked.
     AfcGroupRequest group;
     group.name = name;
-    const QHash<QString, QString> known{{row.value("mediaUri").toString(),
-                                         row.value("mediaPath").toString()},
+    // mediaPath is the camera mount standing in when AFC media is
+    // missing, so it only counts as the media volume's own mount
+    // when it isn't the camera's path.
+    const QString afcMediaPath = row.value("mediaPath").toString()
+                                         == row.value("cameraPath").toString()
+                                     ? QString()
+                                     : row.value("mediaPath").toString();
+    const QHash<QString, QString> known{{row.value("mediaUri").toString(), afcMediaPath},
                                         {row.value("appsUri").toString(),
-                                         row.value("appsPath").toString()}};
+                                         row.value("appsPath").toString()},
+                                        {row.value("cameraUri").toString(),
+                                         row.value("cameraPath").toString()}};
     for (auto it = known.cbegin(); it != known.cend(); ++it) {
         if (it.key().isEmpty())
             continue;
@@ -1507,8 +1574,12 @@ void Places::finishGvfsMount(const QString &uri, const QString &path, const QStr
         refresh();
         QString mediaPath, appsPath;
         for (auto mounted = group.mountedPaths.cbegin(); mounted != group.mountedPaths.cend();
-             ++mounted)
-            (QUrl(mounted.key()).port() == 3 ? appsPath : mediaPath) = mounted.value();
+             ++mounted) {
+            if (QUrl(mounted.key()).port() == 3)
+                appsPath = mounted.value();
+            else if (QUrl(mounted.key()).scheme() == "afc" || mediaPath.isEmpty())
+                mediaPath = mounted.value();
+        }
         const QString stagingPath = afcStagingPath(
             QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation), identity);
         const bool staged = materializeAfcStaging(stagingPath, mediaPath, appsPath);
@@ -1571,7 +1642,8 @@ void Places::ejectGvfs(const QVariantMap &drive) {
     if (release.isEmpty() || path.isEmpty() || m_releasingRoots.contains(path))
         return;
     const bool appleDevice = !drive.value("mediaUri").toString().isEmpty()
-                             || !drive.value("appsUri").toString().isEmpty();
+                             || !drive.value("appsUri").toString().isEmpty()
+                             || !drive.value("cameraUri").toString().isEmpty();
     if (!appleDevice) {
         leave(path);
         m_releasingRoots.insert(path);
@@ -1584,8 +1656,9 @@ void Places::ejectGvfs(const QVariantMap &drive) {
     // Both mounts let go together, and the staging folder with them.
     QStringList mountPaths;
     for (const QString &mountPath :
-         {drive.value("mediaPath").toString(), drive.value("appsPath").toString()})
-        if (!mountPath.isEmpty())
+         {drive.value("mediaPath").toString(), drive.value("appsPath").toString(),
+          drive.value("cameraPath").toString()})
+        if (!mountPath.isEmpty() && !mountPaths.contains(mountPath))
             mountPaths << mountPath;
     if (mountPaths.isEmpty() || m_afcReleases.contains(identity))
         return;
