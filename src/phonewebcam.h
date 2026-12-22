@@ -29,11 +29,12 @@ struct CameraInfo {
 
 // One camera in the service config: the scrcpy camera id and the
 // loopback card label its stream feeds, which is the name apps
-// show. Every camera of the phone is in the config and gets a
-// loopback device once; `enabled` is the person's selection, and
-// changing it is config only — no module reload, no admin prompt.
-// A disabled camera still appears in app lists (the device
-// exists), it just never streams.
+// show. Every camera of the phone is in the config; `enabled` is
+// the person's selection, and only enabled cameras get a loopback
+// device at all — the service creates and deletes them at runtime
+// through /dev/v4l2loopback, so a disabled camera never appears
+// in an app's list as a dead entry, and changing the selection
+// needs no module reload and no admin prompt.
 struct Camera {
     QString id;
     QString label;
@@ -78,20 +79,45 @@ QStringList missingLabels(const QStringList &labels, const QMap<QString, QString
 QString sanitizeLabel(const QString &label);
 bool validLabel(const QString &label);
 
-// Whether the loopbacks on offer already match this phone's
-// cameras. A different phone, or the same phone with a different
-// camera count, has labels no device carries: setup runs again and
-// regenerates them. Nothing assumes a particular phone.
-bool setupNeeded(const QStringList &labels, const QMap<QString, QString> &devices);
+// Whether this process may create/delete loopback devices: the
+// control device exists (module loaded) and is writable by the
+// seated user (the one-time setup's udev rule grants that).
+bool controlAccessible(const QString &path = QStringLiteral("/dev/v4l2loopback"));
 
-// Whether the saved module config already creates exactly these
-// labels, so the devices come back the same after a reboot. The
-// devices can be right while the file is wrong — an earlier setup
-// that saved a shrunk selection, say — and then setup still runs,
-// but only to repair the file, without reloading the module.
-bool modprobeConfigMatches(const QStringList &labels,
-                           const QString &path = QStringLiteral(
-                               "/etc/modprobe.d/folio-phone-webcam.conf"));
+// Whether the one-time setup has run: module config that loads
+// v4l2loopback with no initial devices (the service adds the
+// enabled cameras itself, so nothing dead is listed after a
+// reboot either), the udev rule, and a usable control device.
+// Until then Folio asks once, through pkexec.
+bool dynamicSetupDone(
+    const QString &modprobePath = QStringLiteral("/etc/modprobe.d/folio-phone-webcam.conf"),
+    const QString &udevPath = QStringLiteral("/etc/udev/rules.d/70-folio-phone-webcam.rules"),
+    const QString &controlPath = QStringLiteral("/dev/v4l2loopback"));
+
+// What reconciling the loopback devices to a config means: add
+// the enabled cameras that have no device, delete the disabled
+// cameras' devices (or every camera's, when stopping). Devices
+// carrying other labels — real webcams, another phone's leftovers
+// the caller didn't name — are never touched.
+struct ReconcilePlan {
+    QStringList addLabels;
+    QStringList removeDevices; // /dev/videoN paths
+};
+ReconcilePlan reconcilePlan(const Config &config,
+                            const QMap<QString, QString> &devices,
+                            bool removeAll = false);
+
+// Carry out the plan through /dev/v4l2loopback ioctls — no module
+// reload, no v4l2loopback-ctl package. Added devices prefer the
+// high numbers 10+camera index, so a camera keeps its number
+// across selection changes and real webcams keep the low ones.
+// Empty on success; a delete refused as busy names its holder.
+QString reconcileDevices(const Config &config, bool removeAll = false);
+
+// Delete loopback devices by label, for a previous phone's
+// cameras when the service is pointed at a new one. Best effort:
+// labels with no device are already gone.
+QString removeLabels(const QStringList &labels);
 
 // Who holds these devices open, as "ffmpeg (pid 123) holds
 // /dev/video12", from /proc's fd links. A module reload refused
@@ -112,22 +138,27 @@ QList<Camera> enabledCameras(const Config &config);
 // rotate by which one an app holds open.
 bool alwaysOn(const Config &config);
 
-// The modprobe options line creating one loopback per label: high
-// video numbers so real webcams keep theirs, exclusive_caps=0 so
-// apps list the cameras before anything streams into them.
-QString modprobeOptions(const QStringList &labels);
+// The modprobe options line: the module loads with no devices of
+// its own; the service creates exactly the enabled cameras.
+QString modprobeOptions();
+
+// The udev rule granting the seated user the control device, so
+// the service can add/delete cameras without admin each time.
+QString udevRule();
 
 // The one-time root setup as commands to paste, for the journal and
 // for anyone who'd rather do it by hand. The normal path is Folio
 // asking once, through pkexec, the first time a phone is used as a
 // webcam (runSetup below).
-QString setupCommands(const QStringList &labels);
+QString setupCommands();
 
 // `folio phone-webcam-setup LABEL…`: the root half of the one-time
 // setup, run through pkexec. Fixed paths, labels re-validated, no
-// shell: writes the modprobe and modules-load config for exactly
-// these labels, reloads v4l2loopback, and checks the devices
-// appeared. Refuses to run unprivileged.
+// shell: writes the modprobe (devices=0), modules-load and udev
+// config, loads v4l2loopback if needed, and retriggers udev so
+// the control device is usable without a reboot. Existing devices
+// are left alone — the service deletes the disabled ones itself.
+// Refuses to run unprivileged.
 int runSetup(const QStringList &labels);
 
 // The systemd user unit that runs the service from this binary.

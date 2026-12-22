@@ -1458,6 +1458,14 @@ void Places::toggleWebcam(const QVariantMap &row) {
                              &output)
                 != 0)
                 return {Places::tr("Couldn't stop the webcam service: %1").arg(output)};
+            // The daemon removes its devices on the way out; if it
+            // died before it could, clear them here so no dead
+            // camera stays in app lists.
+            QFile configFile(PhoneWebcam::configPath());
+            PhoneWebcam::Config config;
+            if (configFile.open(QIODevice::ReadOnly)
+                && PhoneWebcam::parseConfig(configFile.readAll(), &config))
+                PhoneWebcam::reconcileDevices(config, true);
             return {};
         }
         const QString scrcpy = QStandardPaths::findExecutable(QStringLiteral("scrcpy"));
@@ -1536,10 +1544,11 @@ void Places::toggleWebcam(const QVariantMap &row) {
         }
         if (result.checked.isEmpty())
             result.checked << PhoneWebcam::defaultCamera(infos);
-        const QMap<QString, QString> devices = PhoneWebcam::videoDevices();
-        for (const QString &label : labels)
-            if (!PhoneWebcam::missingLabels({label}, devices).size())
-                result.present << label;
+        // The dialog only needs to know whether confirming asks
+        // for admin: once the dynamic setup has run, it never
+        // does — the service creates exactly the enabled cameras.
+        if (PhoneWebcam::dynamicSetupDone())
+            result.present = labels;
         result.needsSetup = true;
         return result;
     }));
@@ -1558,11 +1567,10 @@ void Places::confirmWebcamSetup(const QVariantList &selected) {
         return;
     }
     const QStringList allLabels = m_pendingWebcamLabels;
-    // The selection is config only: every camera keeps its
-    // loopback device, enabled or not, so changing the selection
-    // never reloads the module or asks for admin again. Setup
-    // below is for the phone's whole camera set, first use or a
-    // different phone.
+    // Only enabled cameras get a loopback device, created and
+    // deleted at runtime by the service: changing the selection
+    // never reloads the module or asks for admin again. The
+    // one-time setup below only grants that runtime control.
     int enabledCount = 0;
     for (int i = 0; i < config.cameras.size(); ++i) {
         config.cameras[i].enabled = selected.contains(QVariant(i));
@@ -1582,24 +1590,31 @@ void Places::confirmWebcamSetup(const QVariantList &selected) {
         emit webcamSetupFinished(error.isEmpty(), error);
     });
     watcher->setFuture(QtConcurrent::run([configJson, allLabels]() -> QString {
+        // A previous phone's cameras must not linger in app lists
+        // once the service points at this one.
+        QFile previousFile(PhoneWebcam::configPath());
+        PhoneWebcam::Config previous;
+        QStringList staleLabels;
+        if (previousFile.open(QIODevice::ReadOnly)
+            && PhoneWebcam::parseConfig(previousFile.readAll(), &previous))
+            for (const PhoneWebcam::Camera &camera : previous.cameras)
+                if (!allLabels.contains(camera.label))
+                    staleLabels << camera.label;
         // Remember the selection even if setup fails, so the
         // dialog reopens as the person left it.
         writeFile(PhoneWebcam::configPath(), configJson);
-        // Every camera's device exists and the saved module config
-        // recreates them at boot: nothing to create, no admin
-        // prompt — whatever the selection is.
-        if (!PhoneWebcam::setupNeeded(allLabels, PhoneWebcam::videoDevices())
-            && PhoneWebcam::modprobeConfigMatches(allLabels))
+        // Runtime control already granted: no admin prompt,
+        // whatever the selection is. The service reconciles the
+        // devices to exactly the enabled cameras.
+        if (PhoneWebcam::dynamicSetupDone()) {
+            PhoneWebcam::removeLabels(staleLabels);
             return enableWebcamService(configJson);
-        // A reload may follow, and our own producer holding a
-        // device is the one holder Folio can clear itself.
-        runSystemctl({QStringLiteral("disable"), QStringLiteral("--now"),
-                      PhoneWebcam::serviceName()});
+        }
         const QString pkexec = QStandardPaths::findExecutable(QStringLiteral("pkexec"));
         if (pkexec.isEmpty())
             return Places::tr("pkexec isn't installed, so Folio can't set up the "
                               "virtual webcam devices. Set them up once with:\n%1")
-                .arg(PhoneWebcam::setupCommands(allLabels));
+                .arg(PhoneWebcam::setupCommands());
         QProcess process;
         process.setProcessChannelMode(QProcess::MergedChannels);
         process.start(pkexec, QStringList{QCoreApplication::applicationFilePath(),
@@ -1614,6 +1629,11 @@ void Places::confirmWebcamSetup(const QVariantList &selected) {
             return output.isEmpty()
                 ? Places::tr("Setting up the virtual webcam devices was cancelled.")
                 : output;
+        if (!PhoneWebcam::dynamicSetupDone())
+            return Places::tr("Setup ran, but Folio still can't create virtual "
+                              "webcam devices. Set them up once with:\n%1")
+                .arg(PhoneWebcam::setupCommands());
+        PhoneWebcam::removeLabels(staleLabels);
         return enableWebcamService(configJson);
     }));
 }

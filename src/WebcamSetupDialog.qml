@@ -6,11 +6,11 @@ import QtQuick.Layouts
 // Webcam, so apps always open a device that already has a format.
 // Several rotate on demand — only one can run at a time — which
 // can leave an app staring at a black or white picture, so the
-// dialog warns. Every camera gets a virtual device once, through
-// one pkexec prompt on first use (or a different phone); after
-// that the selection is config only and confirming never asks
-// again. A camera left off still appears in app lists — its
-// device exists — it just never streams.
+// dialog warns. Only enabled cameras get a virtual device, made
+// and removed at runtime by the service, so a camera left off
+// never appears in an app's list. One pkexec prompt on first use
+// grants that runtime control; after that confirming never asks
+// again, whatever the selection or phone.
 FolioDialog {
     id: dialog
 
@@ -22,8 +22,8 @@ FolioDialog {
     property bool settingUp: false
 
     readonly property int enabledCount: selected.filter(on => on).length
-    // Every camera's virtual device already exists: no
-    // administrator step this time, whatever the selection.
+    // Runtime device control already granted: no administrator
+    // step this time, whatever the selection.
     readonly property bool devicesMatch: labels.every(
         label => present.includes(label))
 
@@ -138,7 +138,7 @@ FolioDialog {
         visible: dialog.enabledCount < dialog.labels.length
         color: theme.foreground
         lineHeight: 1.3
-        text: qsTr("Cameras left off still appear in app lists, but Folio never feeds them.")
+        text: qsTr("Cameras left off don't appear in other apps at all.")
         wrapMode: Text.Wrap
     }
     FolioText {

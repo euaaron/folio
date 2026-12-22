@@ -1498,42 +1498,43 @@ private slots:
         QCOMPARE(PhoneWebcam::labelsFor("SAMSUNG Android", infos).first(),
                  QString("Phone Back"));
 
-        // Missing loopbacks are the ones no card carries, and the
-        // setup commands create exactly the labels, high numbers,
-        // listed before anything streams (exclusive_caps=0).
+        // Missing loopbacks are the ones no card carries. The
+        // one-time setup loads the module with no devices of its
+        // own and grants the seated user the control device; the
+        // service then creates exactly the enabled cameras.
         const QMap<QString, QString> devices{{"/dev/video0", "HD Webcam C920"},
                                              {"/dev/video10", "SM S928B Back"}};
         QCOMPARE(PhoneWebcam::missingLabels(labels, devices),
                  QStringList({"SM S928B Front", "SM S928B Back 2", "SM S928B Front 2"}));
-        const QString setup = PhoneWebcam::setupCommands(labels);
-        QVERIFY(setup.contains("devices=4 video_nr=10,11,12,13"));
-        // One quoted comma list: per-label quotes in modprobe.d
-        // become literal quote characters in the card names.
-        QVERIFY(setup.contains(
-            "card_label=\"SM S928B Back,SM S928B Front,SM S928B Back 2,SM S928B Front 2\""));
-        QVERIFY(setup.contains("exclusive_caps=0"));
+        const QString setup = PhoneWebcam::setupCommands();
+        QVERIFY(setup.contains("options v4l2loopback devices=0"));
         QVERIFY(setup.contains("/etc/modprobe.d/folio-phone-webcam.conf"));
         QVERIFY(setup.contains("/etc/modules-load.d/folio-phone-webcam.conf"));
+        QVERIFY(setup.contains("/etc/udev/rules.d/70-folio-phone-webcam.rules"));
+        QVERIFY(PhoneWebcam::udevRule().contains("uaccess"));
+        QCOMPARE(PhoneWebcam::modprobeOptions(), QString("devices=0"));
 
-        // Setup is per phone, never assumed: matching loopbacks need
-        // none, a different phone (or camera count) does, and the
-        // generated config follows the count — 2, 4 or 6 cameras.
-        QMap<QString, QString> matching;
-        for (int i = 0; i < labels.size(); ++i)
-            matching.insert(QString("/dev/video%1").arg(10 + i), labels.at(i));
-        QVERIFY(!PhoneWebcam::setupNeeded(labels, matching));
-        QVERIFY(PhoneWebcam::setupNeeded(labels, devices));
-        QVERIFY(PhoneWebcam::setupNeeded({"Pixel 9 Back", "Pixel 9 Front"}, matching));
-        for (const int count : {2, 4, 6}) {
-            QList<PhoneWebcam::CameraInfo> many;
-            for (int i = 0; i < count; ++i)
-                many << PhoneWebcam::CameraInfo{QString::number(i),
-                                                i % 2 ? "front" : "back"};
-            const QStringList manyLabels = PhoneWebcam::labelsFor("Pixel 9", many);
-            QCOMPARE(manyLabels.size(), count);
-            QVERIFY(PhoneWebcam::modprobeOptions(manyLabels)
-                        .startsWith(QString("devices=%1 ").arg(count)));
-        }
+        // Dynamic setup is done only when the saved config, the
+        // udev rule and a usable control device all line up.
+        QTemporaryDir etc;
+        QVERIFY(etc.isValid());
+        const QString confPath = etc.filePath("folio-phone-webcam.conf");
+        const QString udevPath = etc.filePath("70-folio-phone-webcam.rules");
+        const QString controlPath = etc.filePath("v4l2loopback");
+        QVERIFY(!PhoneWebcam::dynamicSetupDone(confPath, udevPath, controlPath));
+        auto writeFile = [](const QString &path, const QString &contents) {
+            QFile file(path);
+            return file.open(QIODevice::WriteOnly)
+                && file.write(contents.toUtf8()) == contents.size();
+        };
+        QVERIFY(writeFile(confPath, "options v4l2loopback devices=0\n"));
+        QVERIFY(writeFile(udevPath, PhoneWebcam::udevRule()));
+        QVERIFY(writeFile(controlPath, ""));
+        QVERIFY(PhoneWebcam::dynamicSetupDone(confPath, udevPath, controlPath));
+        // An earlier setup's per-camera devices config doesn't count.
+        QVERIFY(writeFile(confPath, "options v4l2loopback devices=4 "
+                                    "video_nr=10,11,12,13 exclusive_caps=0\n"));
+        QVERIFY(!PhoneWebcam::dynamicSetupDone(confPath, udevPath, controlPath));
         // A hostile or odd model string can't smuggle config or
         // shell syntax into the root helper's labels.
         const QStringList odd = PhoneWebcam::labelsFor(
@@ -1596,15 +1597,15 @@ private slots:
         QCOMPARE(PhoneWebcam::consumerDevices(proc.path(), ours, {100, 101}),
                  QSet<QString>({"/dev/video11", "/dev/video12"}));
 
-        // Selection: one front camera by default. Every camera
-        // gets a device once, so the selection is config only —
-        // shrinking it needs no setup, no reload, no admin prompt.
+        // Selection: one front camera by default. Only enabled
+        // cameras get a device, so shrinking the selection
+        // deletes devices instead of leaving dead entries in app
+        // lists — no setup, no reload, no admin prompt.
         QCOMPARE(PhoneWebcam::defaultCamera(infos), 1);
         QCOMPARE(PhoneWebcam::defaultCamera({{"0", "back"}}), 0);
         QCOMPARE(PhoneWebcam::defaultCamera({}), -1);
-        QVERIFY(!PhoneWebcam::setupNeeded(labels, matching));
         // One enabled camera is always on; several rotate. The
-        // disabled ones stay in the config (and in app lists).
+        // disabled ones stay in the config, without a device.
         PhoneWebcam::Config single = config;
         for (auto &camera : single.cameras)
             camera.enabled = camera.label == "SM S928B Front";
@@ -1622,27 +1623,27 @@ private slots:
             &parsed));
         QVERIFY(parsed.cameras.first().enabled);
 
-        // The saved module config must recreate every camera's
-        // device at boot; a shrunk one (an earlier selection-based
-        // setup) doesn't match, even while the devices are right.
-        QTemporaryDir etc;
-        QVERIFY(etc.isValid());
-        const QString confPath = etc.filePath("folio-phone-webcam.conf");
-        QFile conf(confPath);
-        QVERIFY(conf.open(QIODevice::WriteOnly));
-        conf.write("options v4l2loopback devices=1 video_nr=10 "
-                   "card_label=\"SM S928B Front\" exclusive_caps=0\n");
-        conf.close();
-        QVERIFY(!PhoneWebcam::modprobeConfigMatches(labels, confPath));
-        QVERIFY(conf.open(QIODevice::WriteOnly | QIODevice::Truncate));
-        conf.write(QString("options v4l2loopback %1\n")
-                       .arg(PhoneWebcam::modprobeOptions(labels))
-                       .toUtf8());
-        conf.close();
-        QVERIFY(PhoneWebcam::modprobeConfigMatches(labels, confPath));
-        QVERIFY(!PhoneWebcam::modprobeConfigMatches(labels, etc.filePath("nope")));
+        // Reconciling devices to the selection: enabled cameras
+        // are added, disabled ones' devices deleted, other
+        // devices (a real webcam) never touched. Stopping removes
+        // every camera's device.
+        QMap<QString, QString> allPresent{{"/dev/video0", "HD Webcam C920"}};
+        for (int i = 0; i < labels.size(); ++i)
+            allPresent.insert(QString("/dev/video%1").arg(10 + i), labels.at(i));
+        const auto shrink = PhoneWebcam::reconcilePlan(single, allPresent);
+        QVERIFY(shrink.addLabels.isEmpty());
+        QCOMPARE(shrink.removeDevices,
+                 QStringList({"/dev/video10", "/dev/video12", "/dev/video13"}));
+        const auto grow = PhoneWebcam::reconcilePlan(
+            config, {{"/dev/video11", "SM S928B Front"}});
+        QCOMPARE(grow.addLabels, QStringList({"SM S928B Back", "SM S928B Back 2",
+                                              "SM S928B Front 2"}));
+        QVERIFY(grow.removeDevices.isEmpty());
+        const auto stop = PhoneWebcam::reconcilePlan(single, allPresent, true);
+        QCOMPARE(stop.removeDevices.size(), 4);
+        QVERIFY(!stop.removeDevices.contains("/dev/video0"));
 
-        // A reload refused as "in use" names the holder: whoever
+        // A delete refused as busy names the holder: whoever
         // holds a device in /proc, producer included.
         QCOMPARE(PhoneWebcam::deviceHolders(ours, proc.path()),
                  QStringList({"folio (pid 100) holds /dev/video10",

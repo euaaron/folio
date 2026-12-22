@@ -600,8 +600,9 @@
   "Setting up…": "Setting up…",
   "Nothing to set up.": "Nothing to set up.",
   "pkexec isn't installed, so Folio can't set up the virtual webcam devices. Set them up once with:\n%1": "pkexec isn't installed, so Folio can't set up the virtual webcam devices. Set them up once with:\n%1",
+  "Setup ran, but Folio still can't create virtual webcam devices. Set them up once with:\n%1": "Setup ran, but Folio still can't create virtual webcam devices. Set them up once with:\n%1",
   "Setting up the virtual webcam devices timed out.": "Setting up the virtual webcam devices timed out.",
   "Setting up the virtual webcam devices was cancelled.": "Setting up the virtual webcam devices was cancelled.",
   "Which of %1's cameras should Folio feed?": "Which of %1's cameras should Folio feed?",
-  "Cameras left off still appear in app lists, but Folio never feeds them.": "Cameras left off still appear in app lists, but Folio never feeds them."
+  "Cameras left off don't appear in other apps at all.": "Cameras left off don't appear in other apps at all."
 }

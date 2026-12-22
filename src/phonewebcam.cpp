@@ -12,8 +12,12 @@
 #include <QStandardPaths>
 #include <QTimer>
 
+#include <cerrno>
 #include <csignal>
 #include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 
 namespace PhoneWebcam {
@@ -95,18 +99,158 @@ QStringList missingLabels(const QStringList &labels, const QMap<QString, QString
     return missing;
 }
 
-bool setupNeeded(const QStringList &labels, const QMap<QString, QString> &devices) {
-    return labels.isEmpty() || labels.size() > maxCameras
-        || !missingLabels(labels, devices).isEmpty();
+bool controlAccessible(const QString &path) {
+    return ::access(path.toUtf8().constData(), R_OK | W_OK) == 0;
 }
 
-bool modprobeConfigMatches(const QStringList &labels, const QString &path) {
+namespace {
+
+bool fileContentsMatch(const QString &path, const QString &expected) {
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly))
+    return file.open(QIODevice::ReadOnly)
+        && QString::fromUtf8(file.readAll()).trimmed() == expected.trimmed();
+}
+
+} // namespace
+
+bool dynamicSetupDone(const QString &modprobePath, const QString &udevPath,
+                      const QString &controlPath) {
+    return controlAccessible(controlPath)
+        && fileContentsMatch(modprobePath,
+                             QStringLiteral("options v4l2loopback %1")
+                                 .arg(modprobeOptions()))
+        && fileContentsMatch(udevPath, udevRule());
+}
+
+ReconcilePlan reconcilePlan(const Config &config,
+                            const QMap<QString, QString> &devices, bool removeAll) {
+    ReconcilePlan plan;
+    for (const Camera &camera : config.cameras) {
+        const QString device = devices.key(camera.label);
+        if (camera.enabled && !removeAll) {
+            if (device.isEmpty())
+                plan.addLabels << camera.label;
+        } else if (!device.isEmpty()) {
+            plan.removeDevices << device;
+        }
+    }
+    return plan;
+}
+
+namespace {
+
+// The /dev/v4l2loopback control interface (v4l2loopback.h in the
+// module source; the struct layout is the kernel ABI). Folio
+// speaks it directly rather than depending on the
+// v4l2loopback-utils package being installed.
+struct LoopbackConfig {
+    qint32 outputNr;
+    qint32 unused;
+    char cardLabel[32];
+    quint32 minWidth;
+    quint32 maxWidth;
+    quint32 minHeight;
+    quint32 maxHeight;
+    qint32 maxBuffers;
+    qint32 maxOpeners;
+    qint32 debug;
+    qint32 announceAllCaps;
+};
+constexpr unsigned long ctlAdd = _IOW('~', 1, LoopbackConfig);
+constexpr unsigned long ctlRemove = _IOW('~', 2, quint32);
+
+struct ControlDevice {
+    int fd = -1;
+    ControlDevice() : fd(::open("/dev/v4l2loopback", O_RDWR)) {}
+    ~ControlDevice() {
+        if (fd >= 0)
+            ::close(fd);
+    }
+    ControlDevice(const ControlDevice &) = delete;
+    ControlDevice &operator=(const ControlDevice &) = delete;
+};
+
+// Create one loopback device. `preferredNr` keeps a camera on its
+// usual high number; if that number is taken (a real webcam, say)
+// the driver picks a free one instead.
+bool addDevice(int control, const QString &label, int preferredNr, QString *error) {
+    for (const int nr : {preferredNr, -1}) {
+        LoopbackConfig config{};
+        config.outputNr = nr;
+        config.unused = nr;
+        const QByteArray name = label.toUtf8().left(31);
+        std::memcpy(config.cardLabel, name.constData(), name.size());
+        // Apps must list the camera before anything streams into
+        // it, so announce capture and output together.
+        config.announceAllCaps = 1;
+        if (::ioctl(control, ctlAdd, &config) >= 0)
+            return true;
+        if (errno != EEXIST || nr < 0) {
+            *error = QStringLiteral("couldn't create %1: %2")
+                         .arg(label, QString::fromUtf8(std::strerror(errno)));
+            return false;
+        }
+    }
+    return false;
+}
+
+bool removeDevice(int control, const QString &device, QString *error) {
+    bool ok = false;
+    const quint32 nr = device.mid(QStringLiteral("/dev/video").size()).toUInt(&ok);
+    if (!ok) {
+        *error = QStringLiteral("not a video device: %1").arg(device);
         return false;
-    const QString expected = QStringLiteral("options v4l2loopback %1")
-                                 .arg(modprobeOptions(labels));
-    return QString::fromUtf8(file.readAll()).trimmed() == expected;
+    }
+    if (::ioctl(control, ctlRemove, nr) == 0)
+        return true;
+    const int failure = errno;
+    *error = QStringLiteral("couldn't remove %1: %2")
+                 .arg(device, QString::fromUtf8(std::strerror(failure)));
+    if (failure == EBUSY) {
+        const QStringList holders = deviceHolders({device});
+        if (!holders.isEmpty())
+            *error += QStringLiteral(" (%1)").arg(holders.join(QStringLiteral(", ")));
+    }
+    return false;
+}
+
+QString applyPlan(const Config &config, const ReconcilePlan &plan) {
+    if (plan.addLabels.isEmpty() && plan.removeDevices.isEmpty())
+        return {};
+    ControlDevice control;
+    if (control.fd < 0)
+        return QStringLiteral("can't open /dev/v4l2loopback (%1); "
+                              "turn Use as Webcam on in Folio to set it up")
+            .arg(QString::fromUtf8(std::strerror(errno)));
+    QStringList errors;
+    for (const QString &device : plan.removeDevices) {
+        QString error;
+        if (!removeDevice(control.fd, device, &error))
+            errors << error;
+    }
+    for (const QString &label : plan.addLabels) {
+        int index = 0;
+        for (int i = 0; i < config.cameras.size(); ++i)
+            if (config.cameras.at(i).label == label)
+                index = i;
+        QString error;
+        if (!addDevice(control.fd, label, 10 + index, &error))
+            errors << error;
+    }
+    return errors.join(QStringLiteral("; "));
+}
+
+} // namespace
+
+QString reconcileDevices(const Config &config, bool removeAll) {
+    return applyPlan(config, reconcilePlan(config, videoDevices(), removeAll));
+}
+
+QString removeLabels(const QStringList &labels) {
+    Config config;
+    for (const QString &label : labels)
+        config.cameras << Camera{QString(), label, QString(), false};
+    return applyPlan(config, reconcilePlan(config, videoDevices(), true));
 }
 
 QStringList deviceHolders(const QSet<QString> &devices, const QString &procRoot) {
@@ -156,28 +300,27 @@ QList<Camera> enabledCameras(const Config &config) {
 
 bool alwaysOn(const Config &config) { return enabledCameras(config).size() == 1; }
 
-QString modprobeOptions(const QStringList &labels) {
-    // High video numbers, so a real webcam plugged in later keeps
-    // the low ones apps default to.
-    QStringList numbers;
-    for (int i = 0; i < labels.size(); ++i)
-        numbers << QString::number(10 + i);
-    // In a modprobe.d file, quotes may only wrap the whole value:
-    // card_label="A","B" leaves literal quote characters in the
-    // middle labels (verified on hardware), while one quoted
-    // comma-separated list is how upstream documents it.
-    return QStringLiteral("devices=%1 video_nr=%2 card_label=\"%3\" exclusive_caps=0")
-        .arg(labels.size())
-        .arg(numbers.join(QLatin1Char(',')), labels.join(QLatin1Char(',')));
+QString modprobeOptions() {
+    // No initial devices: the service creates exactly the enabled
+    // cameras at runtime, so a disabled (or stopped) webcam never
+    // sits in app lists as a dead entry, boot included.
+    return QStringLiteral("devices=0");
 }
 
-QString setupCommands(const QStringList &labels) {
+QString udevRule() {
+    return QStringLiteral("KERNEL==\"v4l2loopback\", TAG+=\"uaccess\"\n");
+}
+
+QString setupCommands() {
     return QStringLiteral(
                "sudo pacman -S v4l2loopback-dkms\n"
                "echo 'options v4l2loopback %1' | sudo tee /etc/modprobe.d/folio-phone-webcam.conf\n"
                "echo v4l2loopback | sudo tee /etc/modules-load.d/folio-phone-webcam.conf\n"
-               "sudo modprobe -r v4l2loopback; sudo modprobe v4l2loopback")
-        .arg(modprobeOptions(labels));
+               "echo '%2' | sudo tee /etc/udev/rules.d/70-folio-phone-webcam.rules\n"
+               "sudo udevadm control --reload-rules\n"
+               "sudo modprobe v4l2loopback\n"
+               "sudo udevadm trigger --action=change /sys/class/misc/v4l2loopback")
+        .arg(modprobeOptions(), udevRule().trimmed());
 }
 
 namespace {
@@ -227,51 +370,39 @@ int runSetup(const QStringList &labels) {
                                    "install it with: sudo pacman -S v4l2loopback-dkms"));
     if (!writeRootFile(QStringLiteral("/etc/modprobe.d/folio-phone-webcam.conf"),
                        QStringLiteral("options v4l2loopback %1\n")
-                           .arg(modprobeOptions(labels))
+                           .arg(modprobeOptions())
                            .toUtf8())
         || !writeRootFile(QStringLiteral("/etc/modules-load.d/folio-phone-webcam.conf"),
-                          "v4l2loopback\n"))
+                          "v4l2loopback\n")
+        || !writeRootFile(
+               QStringLiteral("/etc/udev/rules.d/70-folio-phone-webcam.rules"),
+               udevRule().toUtf8()))
         return fail(QStringLiteral("couldn't write the module config in /etc"));
-    // The devices already carry exactly these labels: the config
-    // above repairs what a reboot would create, and reloading a
-    // working module only risks the "in use" refusal below.
-    if (missingLabels(labels, videoDevices()).isEmpty())
-        return 0;
-    // Reload so the new labels/count take effect now, not at boot.
-    // A busy module (something holding a camera) refuses to
-    // unload: the config is saved, so name the holder instead of
-    // forcing it — it can be a leftover process, not an app the
-    // person remembers opening.
-    if (runChecked(modprobe, {QStringLiteral("-r"), QStringLiteral("v4l2loopback")},
-                   &output)
-        != 0) {
-        const QMap<QString, QString> existing = videoDevices();
-        const QSet<QString> ours(existing.keyBegin(), existing.keyEnd());
-        const QStringList holders = deviceHolders(ours);
-        return fail(QStringLiteral("config saved, but v4l2loopback is in use and "
-                                   "couldn't reload (%1)%2. Close it and turn "
-                                   "Use as Webcam on again.")
-                        .arg(output,
-                             holders.isEmpty()
-                                 ? QString()
-                                 : QStringLiteral(": ")
-                                       + holders.join(QStringLiteral(", "))));
-    }
-    if (runChecked(modprobe, {QStringLiteral("v4l2loopback")}, &output) != 0)
+    // No module reload, ever: devices an earlier setup created at
+    // load time stay until the service deletes the disabled ones,
+    // and a busy module is never a reason to fail here. Loading
+    // (when it isn't loaded yet) picks up devices=0 from the
+    // config above; the udev retrigger applies the uaccess rule
+    // to the control device without a reboot.
+    const QString udevadm = QStandardPaths::findExecutable(QStringLiteral("udevadm"));
+    if (!udevadm.isEmpty())
+        runChecked(udevadm, {QStringLiteral("control"),
+                             QStringLiteral("--reload-rules")},
+                   &output);
+    if (!QFile::exists(QStringLiteral("/dev/v4l2loopback"))
+        && runChecked(modprobe, {QStringLiteral("v4l2loopback")}, &output) != 0)
         return fail(QStringLiteral("couldn't load v4l2loopback: %1").arg(output));
+    if (!udevadm.isEmpty())
+        runChecked(udevadm, {QStringLiteral("trigger"),
+                             QStringLiteral("--action=change"),
+                             QStringLiteral("/sys/class/misc/v4l2loopback")},
+                   &output);
     for (int attempt = 0; attempt < 20; ++attempt) {
-        if (missingLabels(labels, videoDevices()).isEmpty())
+        if (QFile::exists(QStringLiteral("/dev/v4l2loopback")))
             return 0;
         usleep(100000);
     }
-    const QMap<QString, QString> present = videoDevices();
-    QStringList found;
-    for (auto device = present.constBegin(); device != present.constEnd(); ++device)
-        found << QStringLiteral("%1 (%2)").arg(device.key(), device.value());
-    return fail(QStringLiteral("the virtual webcam devices didn't appear with the "
-                               "expected names; found: %1")
-                    .arg(found.isEmpty() ? QStringLiteral("no video devices")
-                                         : found.join(QStringLiteral(", "))));
+    return fail(QStringLiteral("the v4l2loopback control device didn't appear"));
 }
 
 QString unitContents(const QString &executable) {
@@ -511,7 +642,7 @@ private:
             stopProducer();
             m_config = config;
             m_switch = Switch({});
-            m_missingReported.clear();
+            m_reconcileError.clear();
             const QList<Camera> enabled = enabledCameras(config);
             log(alwaysOn(config)
                     ? QStringLiteral("offering %1's %2, always on")
@@ -524,27 +655,29 @@ private:
         return true;
     }
 
-    // Label -> device for the cameras whose loopback exists.
+    // Make the loopback devices match the selection: enabled
+    // cameras exist, disabled ones don't — an app must never list
+    // a camera that can't stream. Runs every tick, so a delete
+    // refused while an app holds the device lands once it lets
+    // go; the same failure is only logged once.
+    void reconcile() {
+        const QString error = reconcileDevices(m_config);
+        if (error != m_reconcileError) {
+            m_reconcileError = error;
+            if (!error.isEmpty())
+                log(error);
+        }
+    }
+
+    // Label -> device for the enabled cameras whose loopback
+    // exists (all of them, once reconcile() has run).
     QMap<QString, QString> presentDevices() {
         const QMap<QString, QString> devices = videoDevices();
-        QMap<QString, QString> byLabel;
-        for (auto device = devices.constBegin(); device != devices.constEnd(); ++device)
-            byLabel.insert(device.value(), device.key());
         QMap<QString, QString> present;
-        QStringList labels;
         for (const Camera &camera : enabledCameras(m_config)) {
-            labels << camera.label;
-            if (byLabel.contains(camera.label))
-                present.insert(camera.label, byLabel.value(camera.label));
-        }
-        const QStringList missing = missingLabels(labels, devices);
-        if (missing != m_missingReported) {
-            m_missingReported = missing;
-            if (!missing.isEmpty())
-                log(QStringLiteral("loopback devices don't match %1's cameras "
-                                   "(missing %2); turn Use as Webcam on in Folio "
-                                   "to set them up for this phone")
-                        .arg(m_config.name, missing.join(QStringLiteral(", "))));
+            const QString device = devices.key(camera.label);
+            if (!device.isEmpty())
+                present.insert(camera.label, device);
         }
         return present;
     }
@@ -552,11 +685,16 @@ private:
     void tick() {
         if (stopping) {
             stopProducer();
+            // Stop Webcam leaves no dead cameras in app lists.
+            const QString error = reconcileDevices(m_config, true);
+            if (!error.isEmpty())
+                log(error);
             QCoreApplication::quit();
             return;
         }
         if (QFileInfo(m_configFile).lastModified() != m_configModified)
             reloadConfig();
+        reconcile();
         const QMap<QString, QString> present = presentDevices();
         const QStringList deviceList(present.constBegin(), present.constEnd());
         if (deviceList != m_switchDevices) {
@@ -694,7 +832,7 @@ private:
     Config m_config;
     Switch m_switch{{}};
     QStringList m_switchDevices;
-    QStringList m_missingReported;
+    QString m_reconcileError;
     QTimer m_timer;
     QProcess *m_producer = nullptr;
     QString m_producerDevice;
