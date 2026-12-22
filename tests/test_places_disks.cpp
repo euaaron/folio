@@ -1507,7 +1507,10 @@ private slots:
                  QStringList({"SM S928B Front", "SM S928B Back 2", "SM S928B Front 2"}));
         const QString setup = PhoneWebcam::setupCommands(labels);
         QVERIFY(setup.contains("devices=4 video_nr=10,11,12,13"));
-        QVERIFY(setup.contains("card_label=\"SM S928B Back\",\"SM S928B Front\""));
+        // One quoted comma list: per-label quotes in modprobe.d
+        // become literal quote characters in the card names.
+        QVERIFY(setup.contains(
+            "card_label=\"SM S928B Back,SM S928B Front,SM S928B Back 2,SM S928B Front 2\""));
         QVERIFY(setup.contains("exclusive_caps=0"));
         QVERIFY(setup.contains("/etc/modprobe.d/folio-phone-webcam.conf"));
         QVERIFY(setup.contains("/etc/modules-load.d/folio-phone-webcam.conf"));

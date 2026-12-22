@@ -60,18 +60,38 @@ FolioDialog {
     FolioText {
         Layout.fillWidth: true
         horizontalAlignment: Text.AlignLeft
+        color: theme.foreground
+        lineHeight: 1.3
         text: qsTr("%1's cameras will appear in other apps as:").arg(dialog.phoneName)
         wrapMode: Text.Wrap
     }
-    FolioText {
+    Rectangle {
         Layout.fillWidth: true
-        horizontalAlignment: Text.AlignLeft
-        text: dialog.labels.join("\n")
-        wrapMode: Text.Wrap
+        implicitHeight: cameraList.implicitHeight + 20
+        radius: 8
+        color: theme.lighterBackground
+        ColumnLayout {
+            id: cameraList
+            anchors.fill: parent
+            anchors.margins: 10
+            spacing: 6
+            Repeater {
+                model: dialog.labels
+                FolioText {
+                    required property string modelData
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignLeft
+                    color: theme.brightForeground
+                    text: modelData
+                }
+            }
+        }
     }
     FolioText {
         Layout.fillWidth: true
         horizontalAlignment: Text.AlignLeft
+        color: theme.foreground
+        lineHeight: 1.3
         text: qsTr("Creating those virtual webcam devices is a one-time step that needs administrator permission. Folio asks once, then turns the webcam service on.")
         wrapMode: Text.Wrap
     }
@@ -81,6 +101,7 @@ FolioDialog {
         visible: dialog.problem.length > 0
         text: dialog.problem
         color: theme.red
+        lineHeight: 1.3
         wrapMode: Text.Wrap
     }
     actions: [

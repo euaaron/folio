@@ -106,12 +106,13 @@ QString modprobeOptions(const QStringList &labels) {
     QStringList numbers;
     for (int i = 0; i < labels.size(); ++i)
         numbers << QString::number(10 + i);
-    QStringList quoted;
-    for (const QString &label : labels)
-        quoted << QStringLiteral("\"%1\"").arg(label);
-    return QStringLiteral("devices=%1 video_nr=%2 card_label=%3 exclusive_caps=0")
+    // In a modprobe.d file, quotes may only wrap the whole value:
+    // card_label="A","B" leaves literal quote characters in the
+    // middle labels (verified on hardware), while one quoted
+    // comma-separated list is how upstream documents it.
+    return QStringLiteral("devices=%1 video_nr=%2 card_label=\"%3\" exclusive_caps=0")
         .arg(labels.size())
-        .arg(numbers.join(QLatin1Char(',')), quoted.join(QLatin1Char(',')));
+        .arg(numbers.join(QLatin1Char(',')), labels.join(QLatin1Char(',')));
 }
 
 QString setupCommands(const QStringList &labels) {
@@ -192,7 +193,14 @@ int runSetup(const QStringList &labels) {
             return 0;
         usleep(100000);
     }
-    return fail(QStringLiteral("the virtual webcam devices didn't appear"));
+    const QMap<QString, QString> present = videoDevices();
+    QStringList found;
+    for (auto device = present.constBegin(); device != present.constEnd(); ++device)
+        found << QStringLiteral("%1 (%2)").arg(device.key(), device.value());
+    return fail(QStringLiteral("the virtual webcam devices didn't appear with the "
+                               "expected names; found: %1")
+                    .arg(found.isEmpty() ? QStringLiteral("no video devices")
+                                         : found.join(QStringLiteral(", "))));
 }
 
 QString unitContents(const QString &executable) {
