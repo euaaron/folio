@@ -1468,8 +1468,11 @@ bool Places::webcamRunning(const QVariantMap &row) const {
 }
 
 void Places::stopWebcam(const QVariantMap &row) {
-    if (QProcess *process = m_webcams.value(rowSerial(row)))
+    if (QProcess *process = m_webcams.value(rowSerial(row))) {
+        // Asked to stop: its exit is not a failure to report.
+        process->setProperty("folioStopping", true);
         process->terminate();
+    }
 }
 
 void Places::startWebcam(const QVariantMap &row, const QString &cameraId) {
@@ -1510,22 +1513,37 @@ void Places::startWebcam(const QVariantMap &row, const QString &cameraId) {
     m_webcams.insert(serial, process);
     m_webcamSinks.insert(serial, sink);
     emit webcamChanged();
-    // Watched for its first seconds, as Control Device is: dying
-    // at once (camera busy, debugging off, sink refused) must not
-    // fail silently. After that the preview window is the user's,
-    // and closing it just stops the stream.
-    auto *watching = new bool(true);
+    // Watched for its whole life, not just its first seconds: a
+    // camera that dies late (busy, unplugged, sink refused) must
+    // not fail silently either. Closing the preview exits cleanly
+    // and Stop Webcam marks the process, so neither reports.
+    // stderr is drained as it comes — left in the pipe it would
+    // fill and stall a long stream — keeping only the tail, where
+    // the reason for dying lives.
+    auto *tail = new QString;
+    connect(process, &QProcess::readyReadStandardError, process, [process, tail] {
+        *tail += QString::fromUtf8(process->readAllStandardError());
+        if (tail->size() > 4096)
+            *tail = tail->right(4096);
+    });
     connect(process, &QProcess::finished, this,
-            [this, process, watching, serial, name](int exitCode, QProcess::ExitStatus status) {
-                const QString output =
-                    QString::fromUtf8(process->readAllStandardError()).trimmed();
-                if (*watching && (status != QProcess::NormalExit || exitCode != 0)) {
-                    QString reason = output.section(QLatin1Char('\n'), -1).trimmed();
+            [this, process, tail, serial, name](int exitCode, QProcess::ExitStatus status) {
+                *tail += QString::fromUtf8(process->readAllStandardError());
+                const bool stopping = process->property("folioStopping").toBool();
+                if (!stopping && (status != QProcess::NormalExit || exitCode != 0)) {
+                    // The last ERROR line says why; the last line
+                    // overall is often a harmless warning.
+                    QString reason;
+                    for (const QString &line : tail->split(QLatin1Char('\n')))
+                        if (line.contains(QStringLiteral("ERROR"), Qt::CaseInsensitive))
+                            reason = line.trimmed();
+                    if (reason.isEmpty())
+                        reason = tail->trimmed().section(QLatin1Char('\n'), -1).trimmed();
                     if (reason.isEmpty())
                         reason = tr("scrcpy stopped.");
                     emit failed(tr("Couldn't use %1 as a webcam: %2").arg(name, reason));
                 }
-                delete watching;
+                delete tail;
                 if (m_webcams.value(serial) == process) {
                     m_webcams.remove(serial);
                     m_webcamSinks.remove(serial);
@@ -1534,14 +1552,11 @@ void Places::startWebcam(const QVariantMap &row, const QString &cameraId) {
                 process->deleteLater();
             });
     connect(process, &QProcess::errorOccurred, this,
-            [this, process, watching, name](QProcess::ProcessError error) {
-                if (error == QProcess::FailedToStart && *watching) {
-                    *watching = false;
+            [this, process, name](QProcess::ProcessError error) {
+                if (error == QProcess::FailedToStart)
                     emit failed(tr("Couldn't use %1 as a webcam: %2")
                                     .arg(name, process->errorString()));
-                }
             });
-    QTimer::singleShot(5000, process, [watching] { *watching = false; });
     process->start();
 }
 
