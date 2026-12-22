@@ -672,10 +672,12 @@ QString Places::gvfsGlyph(const QString &uri, const QStringList &icons) {
 }
 
 QString Places::androidSerial(const QString &uri) {
-    const QUrl url(uri);
-    if (url.scheme() != "mtp")
+    if (!uri.startsWith(QStringLiteral("mtp://")))
         return {};
-    const QString serial = url.host().section(QLatin1Char('_'), -1);
+    // From the URI as written, not QUrl's host: QUrl lowercases it,
+    // and adb's serial is case-sensitive (RQCXA08VBFB).
+    const QString host = uri.mid(6).section(QLatin1Char('/'), 0, 0);
+    const QString serial = host.section(QLatin1Char('_'), -1);
     // A serial is one word of letters and digits, with a digit in
     // it; a host ending in anything else (a model name, say) isn't
     // carrying one.
