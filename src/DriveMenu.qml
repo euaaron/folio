@@ -7,7 +7,10 @@ import QtQuick
 // sizes and free space), and Format… for a stick, card or other drive
 // plugged in that udisks knows, as long as it doesn't hold the system.
 FolioMenu {
-    id: menu
+    // Not `menu`: FolioMenu's own root id is `menu`, and inside the
+    // webcam Instantiator's delegate that inner id wins, leaving
+    // `menu.drive` undefined and startWebcam never called.
+    id: driveMenu
 
     // The sidebar's row for the drive: {name, path, release, identity, volume}.
     property var drive: ({})
@@ -58,37 +61,37 @@ FolioMenu {
         function onCamerasReady(serial, list) {
             // The answer is for the phone this menu is about, or for
             // one it was about before: only the current row counts.
-            if (!menu.android)
+            if (!driveMenu.android)
                 return
-            menu.cameras = list
-            menu.camerasLoading = false
+            driveMenu.cameras = list
+            driveMenu.camerasLoading = false
         }
         function onWebcamChanged() {
-            if (menu.android && typeof places.webcamRunning === "function")
-                menu.webcamOn = places.webcamRunning(menu.drive)
+            if (driveMenu.android && typeof places.webcamRunning === "function")
+                driveMenu.webcamOn = places.webcamRunning(driveMenu.drive)
         }
     }
 
     FolioMenuItem {
         text: qsTr("Mount")
-        onTriggered: menu.openRequested(menu.drive)
+        onTriggered: driveMenu.openRequested(driveMenu.drive)
     }
     FolioMenuItem {
-        shown: !!menu.drive.release
-        text: menu.drive.release === "eject" ? qsTr("Eject") : qsTr("Unmount")
-        onTriggered: places.eject(menu.drive.path, menu.drive.identity)
+        shown: !!driveMenu.drive.release
+        text: driveMenu.drive.release === "eject" ? qsTr("Eject") : qsTr("Unmount")
+        onTriggered: places.eject(driveMenu.drive.path, driveMenu.drive.identity)
     }
     FolioMenu {
         id: controlMenu
         title: qsTr("Control Device")
         FolioMenuItem {
             text: qsTr("Screen on")
-            onTriggered: places.controlDevice(menu.drive, false)
+            onTriggered: places.controlDevice(driveMenu.drive, false)
         }
         FolioMenuItem {
             text: qsTr("Screen off")
             tip: qsTr("The phone's screen goes dark while it's controlled.")
-            onTriggered: places.controlDevice(menu.drive, true)
+            onTriggered: places.controlDevice(driveMenu.drive, true)
         }
     }
     FolioMenu {
@@ -97,52 +100,52 @@ FolioMenu {
         // Asking the phone its cameras takes a moment; the cached
         // list (if any) shows at once and is refreshed behind it.
         onAboutToShow: {
-            if (menu.cameras.length === 0)
-                menu.camerasLoading = true
+            if (driveMenu.cameras.length === 0)
+                driveMenu.camerasLoading = true
             if (typeof places.requestCameras === "function")
-                places.requestCameras(menu.drive)
+                places.requestCameras(driveMenu.drive)
         }
         FolioMenuItem {
-            shown: menu.camerasLoading && menu.cameras.length === 0
+            shown: driveMenu.camerasLoading && driveMenu.cameras.length === 0
             enabled: false
             text: qsTr("Looking for cameras…")
         }
         FolioMenuItem {
-            shown: !menu.camerasLoading && menu.cameras.length === 0
+            shown: !driveMenu.camerasLoading && driveMenu.cameras.length === 0
             enabled: false
             text: qsTr("No cameras found")
         }
         Instantiator {
-            model: menu.cameras
+            model: driveMenu.cameras
             delegate: FolioMenuItem {
                 required property var modelData
                 text: modelData.label
-                onTriggered: places.startWebcam(menu.drive, modelData.id)
+                onTriggered: places.startWebcam(driveMenu.drive, modelData.id)
             }
             onObjectAdded: (index, object) => webcamMenu.insertItem(index, object)
             onObjectRemoved: (index, object) => webcamMenu.removeItem(object)
         }
     }
     FolioMenuItem {
-        shown: menu.android && menu.webcamOn
+        shown: driveMenu.android && driveMenu.webcamOn
         text: qsTr("Stop Webcam")
-        onTriggered: places.stopWebcam(menu.drive)
+        onTriggered: places.stopWebcam(driveMenu.drive)
     }
     FolioMenuItem {
-        shown: !!menu.drive.pairEndpoint
+        shown: !!driveMenu.drive.pairEndpoint
         text: qsTr("Pair for WiFi…")
         tip: qsTr("Pair wireless debugging once, so this phone mounts and controls over WiFi.")
-        onTriggered: menu.pairRequested(menu.drive)
+        onTriggered: driveMenu.pairRequested(driveMenu.drive)
     }
     FolioMenuItem {
         text: qsTr("Device Info…")
-        onTriggered: menu.infoRequested(menu.drive)
+        onTriggered: driveMenu.infoRequested(driveMenu.drive)
     }
-    MenuLine { shown: menu.disk.id !== undefined }
+    MenuLine { shown: driveMenu.disk.id !== undefined }
     FolioMenuItem {
-        shown: menu.disk.id !== undefined
+        shown: driveMenu.disk.id !== undefined
         text: qsTr("Format…")
-        onTriggered: menu.formatRequested(menu.disk)
+        onTriggered: driveMenu.formatRequested(driveMenu.disk)
     }
 
 }
