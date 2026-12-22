@@ -1446,6 +1446,75 @@ private slots:
                               "SAMSUNG Android", "--turn-screen-off"}));
         QCOMPARE(Places::scrcpyArguments("", "", true),
                  QStringList({"--turn-screen-off"}));
+        // A proportional window, so a tiling manager doesn't stretch
+        // scrcpy wide around a portrait phone.
+        QCOMPARE(Places::scrcpyArguments("RQCXA08VBFB", "SAMSUNG Android", false,
+                                         QSize(450, 975)),
+                 QStringList({"--serial", "RQCXA08VBFB", "--window-title",
+                              "SAMSUNG Android", "--window-width", "450",
+                              "--window-height", "975"}));
+        QCOMPARE(Places::parseWmSize("Physical size: 1080x2340\n"),
+                 QSize(1080, 2340));
+        QCOMPARE(Places::parseWmSize("Physical size: 1440x3120\n"
+                                     "Override size: 1080x2340\n"),
+                 QSize(1080, 2340));
+        QVERIFY(!Places::parseWmSize("").isValid());
+        // Portrait phone on an ultrawide: height-bound at 90%.
+        QCOMPARE(Places::scrcpyWindowSize(QSize(1080, 2340), QSize(2560, 1080)),
+                 QSize(448, 972));
+        // Landscape phone: width-bound.
+        QCOMPARE(Places::scrcpyWindowSize(QSize(2340, 1080), QSize(1920, 1080)),
+                 QSize(1728, 797));
+        QVERIFY(!Places::scrcpyWindowSize(QSize(), QSize(1920, 1080)).isValid());
+    }
+
+    void adbWirelessDiscoveryAndRows()
+    {
+        const QString devices =
+            "List of devices attached\n"
+            "RQCXA08VBFB\tdevice usb:1-2 product:e3qxxx model:SM_S928B device:e3q\n"
+            "192.168.100.64:37123 device product:e3qxxx model:SM_S928B device:e3q\n"
+            "192.168.100.65:37123 unauthorized\n"
+            "192.168.100.66:37123 offline\n";
+        const auto phones = Places::parseAdbDevices(devices);
+        QCOMPARE(phones.size(), 1);
+        QCOMPARE(phones.first().endpoint, QString("192.168.100.64:37123"));
+        QCOMPARE(phones.first().model, QString("SM S928B"));
+
+        const QString mdns =
+            "List of discovered mdns services\n"
+            "adb-RQCXA08VBFB-x _adb-tls-connect._tcp 192.168.100.64:37123\n"
+            "adb-RQCXA08VBFB-y _adb-tls-pairing._tcp 192.168.100.64:40000\n";
+        QCOMPARE(Places::parseAdbMdns(mdns), QStringList({"192.168.100.64:37123"}));
+        QCOMPARE(Places::parseAdbPairing(mdns), QStringList({"192.168.100.64:40000"}));
+
+        Places::AdbWireless phone = phones.first();
+        phone.serial = "RQCXA08VBFB";
+        // The same phone on USB MTP: no wireless row, cable wins.
+        QVERIFY(Places::adbWirelessDevices({phone}, {"RQCXA08VBFB"}, "/run/user/1000", {})
+                    .isEmpty());
+        // Wireless only, unmounted: a row a click mounts, carrying
+        // the endpoint scrcpy needs.
+        const QVariantList rows =
+            Places::adbWirelessDevices({phone}, {}, "/run/user/1000", {});
+        QCOMPARE(rows.size(), 1);
+        const QVariantMap row = rows.first().toMap();
+        QCOMPARE(row.value("name").toString(), QString("SM S928B (WiFi)"));
+        QCOMPARE(row.value("adbSerial").toString(), QString("192.168.100.64:37123"));
+        QCOMPARE(row.value("volume").toString(),
+                 QString("adb-wireless://192.168.100.64:37123"));
+        QVERIFY(row.value("path").toString().isEmpty());
+        // Mounted through adbfs: path and unmount, no volume.
+        const QVariantList mountedRows = Places::adbWirelessDevices(
+            {phone}, {}, "/run/user/1000", {"192.168.100.64:37123"});
+        const QVariantMap mountedRow = mountedRows.first().toMap();
+        QCOMPARE(mountedRow.value("path").toString(),
+                 QString("/run/user/1000/folio/adb/192.168.100.64-37123"));
+        QCOMPARE(mountedRow.value("release").toString(), QString("unmount"));
+        QVERIFY(!mountedRow.contains("volume"));
+        QCOMPARE(Places::adbfsArguments("/run/user/1000/folio/adb/x"),
+                 QStringList({"/run/user/1000/folio/adb/x", "-o", "modules=subdir",
+                              "-o", "subdir=/storage/self/primary"}));
     }
 
     void placesFilterUDisksVolumesAndNamePartitions()
@@ -4091,7 +4160,7 @@ private slots:
         QVERIFY(root->property("driveAtCalls").toStringList().isEmpty());
 
         const int menuCount = driveMenu->property("count").toInt();
-        QCOMPARE(menuCount, 6);
+        QCOMPARE(menuCount, 7);
         auto menuItem = [&](int index) -> QQuickItem * {
             QQuickItem *item = nullptr;
             QMetaObject::invokeMethod(driveMenu, "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, index));
@@ -4100,16 +4169,19 @@ private slots:
         QQuickItem *mountItem = menuItem(0);
         QQuickItem *releaseItem = menuItem(1);
         QQuickItem *controlItem = menuItem(2);
-        QQuickItem *infoItem = menuItem(3);
-        QQuickItem *sepItem = menuItem(4);
-        QQuickItem *formatItem = menuItem(5);
-        QVERIFY(mountItem && releaseItem && controlItem && infoItem && sepItem && formatItem);
+        QQuickItem *pairItem = menuItem(3);
+        QQuickItem *infoItem = menuItem(4);
+        QQuickItem *sepItem = menuItem(5);
+        QQuickItem *formatItem = menuItem(6);
+        QVERIFY(mountItem && releaseItem && controlItem && pairItem && infoItem && sepItem && formatItem);
         QCOMPARE(mountItem->property("text").toString(), QString("Mount"));
         QCOMPARE(mountItem->property("shown").toBool(), true);
         QCOMPARE(releaseItem->property("shown").toBool(), false);
         // Control Device is an Android phone's entry, not a drive's.
         QCOMPARE(controlItem->property("text").toString(), QString("Control Device"));
         QCOMPARE(controlItem->property("shown").toBool(), false);
+        QCOMPARE(pairItem->property("text").toString(), QString("Pair for WiFi…"));
+        QCOMPARE(pairItem->property("shown").toBool(), false);
         QCOMPARE(infoItem->property("text").toString(), QString("Device Info…"));
         QCOMPARE(infoItem->property("shown").toBool(), true);
         QCOMPARE(sepItem->property("shown").toBool(), false);

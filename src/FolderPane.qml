@@ -106,6 +106,7 @@ FocusScope {
     function openConfirm(heading, body, button, onConfirm, erases) { openDialog("ConfirmDialog.qml", d => d.ask(heading, body, button, onConfirm, erases)) }
     function openFormat(disk) { openDialog("FormatDialog.qml", d => d.open(disk)) }
     function openDeviceInfo(drive) { openDialog("DeviceInfoDialog.qml", d => d.open(drive)) }
+    function openPair(drive) { openDialog("PairDialog.qml", d => d.open(drive.pairEndpoint)) }
     // Other Application… in an item's Open With menu.
     function openOpenWith(path, mime) { openDialog("OpenWithDialog.qml", d => d.open(path, mime)) }
     // View and navigation shortcuts work from the path and search bars too,

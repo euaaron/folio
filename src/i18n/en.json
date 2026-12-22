@@ -568,5 +568,20 @@
   "unknown error": "unknown error",
   "unlock it, tap Trust if it asks, and try again": "unlock it, tap Trust if it asks, and try again",
   "unsupported security scheme": "unsupported security scheme",
-  "“%1” already exists in %2.": "“%1” already exists in %2."
+  "“%1” already exists in %2.": "“%1” already exists in %2.",
+  "Pair for WiFi…": "Pair for WiFi…",
+  "Pair for WiFi": "Pair for WiFi",
+  "Pair": "Pair",
+  "Pairing…": "Pairing…",
+  "Pair wireless debugging once, so this phone mounts and controls over WiFi.": "Pair wireless debugging once, so this phone mounts and controls over WiFi.",
+  "On the phone, open Wireless debugging and tap “Pair device with pairing code”. Type the 6-digit code it shows:": "On the phone, open Wireless debugging and tap “Pair device with pairing code”. Type the 6-digit code it shows:",
+  "Enter the 6-digit code the phone shows.": "Enter the 6-digit code the phone shows.",
+  "adb isn't installed. On Arch: sudo pacman -S android-tools": "adb isn't installed. On Arch: sudo pacman -S android-tools",
+  "Pairing took too long. Keep the phone's pairing dialog open and try again.": "Pairing took too long. Keep the phone's pairing dialog open and try again.",
+  "Paired. The phone now mounts over WiFi when it's on this network.": "Paired. The phone now mounts over WiFi when it's on this network.",
+  "adb refused the pairing.": "adb refused the pairing.",
+  "%1 (WiFi)": "%1 (WiFi)",
+  "Android (WiFi)": "Android (WiFi)",
+  "adbfs isn't installed. On Arch: yay -S adbfs-rootless-git": "adbfs isn't installed. On Arch: yay -S adbfs-rootless-git",
+  "adbfs refused the phone": "adbfs refused the phone"
 }

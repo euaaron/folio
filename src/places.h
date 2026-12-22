@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QPair>
 #include <QSet>
+#include <QSize>
 #include <QString>
 #include <QStringList>
 #include <QTimer>
@@ -95,6 +96,12 @@ public:
     // or dying at once (USB debugging off, this computer not yet
     // authorized on the phone), says so through `failed`.
     Q_INVOKABLE void controlDevice(const QVariantMap &row, bool screenOff);
+    // Pairs wireless debugging with the 6-digit code the phone shows
+    // (Depuração por Wi-Fi > Parear com código), then connects, so
+    // the WiFi row, auto-mount and wireless Control Device follow.
+    // The code goes to adb over stdin, never argv or a log. Answers
+    // with `pairingFinished`.
+    Q_INVOKABLE void pairAdb(const QString &endpoint, const QString &code);
     // The adb serial an MTP URI carries as its host's last part
     // (mtp://SAMSUNG_SAMSUNG_Android_RQCXA08VBFB/ -> RQCXA08VBFB),
     // or empty when the host doesn't end in one.
@@ -102,7 +109,46 @@ public:
     // scrcpy's arguments for a phone: its serial when known, its
     // name as the window title, and the screen off when asked.
     static QStringList scrcpyArguments(const QString &serial, const QString &name,
-                                       bool screenOff);
+                                       bool screenOff, QSize window = {});
+    // The phone's display size from `adb shell wm size` (an override
+    // size wins over the physical one), or empty.
+    static QSize parseWmSize(const QString &output);
+    // A window with the phone's aspect ratio fitting `screen` with
+    // room to spare: a tiling window manager otherwise stretches
+    // scrcpy wide and the phone pillarboxes in the middle.
+    static QSize scrcpyWindowSize(QSize device, QSize screen);
+    // An Android phone adb reaches over WiFi (wireless debugging):
+    // its ip:port endpoint, the model adb reports, and the hardware
+    // serial when Folio asked the phone for it (so the same phone on
+    // USB, listed through MTP, isn't listed twice).
+    struct AdbWireless {
+        QString endpoint;
+        QString model;
+        QString serial;
+    };
+    // The wireless endpoints among `adb devices -l` lines (state
+    // "device", serial an ip:port), with their models.
+    static QList<AdbWireless> parseAdbDevices(const QString &output);
+    // The connectable endpoints `adb mdns services` discovers
+    // (_adb-tls-connect._tcp; pairing services are not connectable).
+    static QStringList parseAdbMdns(const QString &output);
+    // The pairing endpoints `adb mdns services` discovers
+    // (_adb-tls-pairing._tcp, shown while the phone's pairing
+    // dialog is open).
+    static QStringList parseAdbPairing(const QString &output);
+    // Their sidebar rows: mounted ones (adbfs FUSE at the runtime
+    // mount point) first, then ones a click mounts. A phone whose
+    // serial is already listed over USB MTP is left out — the cable
+    // is the better transport, and one phone is one row.
+    static QVariantList adbWirelessDevices(const QList<AdbWireless> &phones,
+                                           const QSet<QString> &usbSerials,
+                                           const QString &runtimeDir,
+                                           const QSet<QString> &mountedEndpoints);
+    // Where a wireless phone mounts read-write through adbfs:
+    // <runtimeDir>/folio/adb/<endpoint>, made safe.
+    static QString adbMountPoint(const QString &runtimeDir, const QString &endpoint);
+    // adbfs's arguments to open the phone's primary storage there.
+    static QStringList adbfsArguments(const QString &mountPoint);
     // The read-only physical device `path` sits on (its root or a folder
     // inside it), or empty: the pane's read-only banner asks. Only rows
     // udisks can remount count, so a phone never offers to force write.
@@ -246,6 +292,7 @@ signals:
                  const QString &volumeKey);
     // A requestDeviceInfo answer: {name, detail, partitions}.
     void deviceInfoReady(const QVariantMap &info);
+    void pairingFinished(bool ok, const QString &message);
     // A forceWrite remount landed at `root`; panes that left for it may
     // come back to `returnPath` (the same folder, writable or not).
     void remounted(const QString &root, const QString &returnPath);
@@ -258,6 +305,16 @@ private:
     // monitor. Empty when no backend knows any (no gvfs-afc, say), which
     // is how an iPad stays absent until its packages are installed.
     QVariantList readGvfsDevices();
+    // Android phones adb reaches over WiFi right now: `adb devices`
+    // for the connected ones, `adb mdns services` for ones nearby
+    // that a paired `adb connect` can still reach (tried once per
+    // endpoint per session — an unpaired phone needs its pairing
+    // code, which only the person can give). Presence is the
+    // trigger: a phone on the same network shows up within one
+    // poll, no Bluetooth pairing needed for Folio to notice it.
+    QVariantList readAdbWirelessDevices(const QSet<QString> &usbSerials);
+    void mountAdbWireless(const QString &identity);
+    void ejectAdbWireless(const QVariantMap &drive);
     void mountGvfs(const QString &uri);
     void ejectGvfs(const QVariantMap &drive);
     // One GVfs mount/release, started; the finishes above aggregate an
@@ -332,6 +389,16 @@ private:
     // Staging folders this process made, so a device that goes away
     // takes its folder with it.
     QSet<QString> m_afcStaging;
+    // Wireless adb endpoints already offered an `adb connect`, and
+    // ones already auto-mounted on appearing, so a phone that can't
+    // be reached isn't retried every poll. Forgotten when the
+    // endpoint stops being discovered, so coming back retries.
+    QSet<QString> m_adbConnectTried;
+    QSet<QString> m_adbAutoMounted;
+    // Hardware serial by wireless endpoint, asked once (getprop).
+    QHash<QString, QString> m_adbSerials;
+    // Pairing endpoint currently advertised, for the USB row's menu.
+    QString m_adbPairingEndpoint;
     // GVolumeMonitor, kept opaque so this header needs no GIO.
     void *m_volumeMonitor = nullptr;
 };

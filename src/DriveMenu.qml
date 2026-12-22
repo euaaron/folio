@@ -21,6 +21,7 @@ FolioMenu {
     signal openRequested(var drive)
     signal formatRequested(var disk)
     signal infoRequested(var drive)
+    signal pairRequested(var drive)
 
     // Opens at the pointer (`at`, in the window), or (from the keyboard)
     // beside the row.
@@ -43,10 +44,16 @@ FolioMenu {
         onTriggered: places.eject(menu.drive.path, menu.drive.identity)
     }
     FolioMenuItem {
-        shown: (menu.drive.uri || "").startsWith("mtp://")
+        shown: (menu.drive.uri || "").startsWith("mtp://") || !!menu.drive.adbSerial
         text: menu.screenOff ? qsTr("Control Device (screen off)") : qsTr("Control Device")
         tip: qsTr("Hold Ctrl while right-clicking to control with the phone's screen off.")
         onTriggered: places.controlDevice(menu.drive, menu.screenOff)
+    }
+    FolioMenuItem {
+        shown: !!menu.drive.pairEndpoint
+        text: qsTr("Pair for WiFi…")
+        tip: qsTr("Pair wireless debugging once, so this phone mounts and controls over WiFi.")
+        onTriggered: menu.pairRequested(menu.drive)
     }
     FolioMenuItem {
         text: qsTr("Device Info…")

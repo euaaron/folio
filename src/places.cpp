@@ -16,6 +16,8 @@
 #include <QSaveFile>
 #include <QUrl>
 #include <QFileInfo>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QtConcurrent>
@@ -690,15 +692,156 @@ QString Places::androidSerial(const QString &uri) {
 }
 
 QStringList Places::scrcpyArguments(const QString &serial, const QString &name,
-                                    bool screenOff) {
+                                    bool screenOff, QSize window) {
     QStringList arguments;
     if (!serial.isEmpty())
         arguments << QStringLiteral("--serial") << serial;
     if (!name.isEmpty())
         arguments << QStringLiteral("--window-title") << name;
+    if (window.isValid()) {
+        arguments << QStringLiteral("--window-width") << QString::number(window.width())
+                  << QStringLiteral("--window-height") << QString::number(window.height());
+    }
     if (screenOff)
         arguments << QStringLiteral("--turn-screen-off");
     return arguments;
+}
+
+QSize Places::parseWmSize(const QString &output) {
+    QSize physical, override;
+    for (const QString &line : output.split(QLatin1Char('\n'))) {
+        const QString size = line.section(QLatin1Char(':'), 1).trimmed();
+        const QStringList parts = size.split(QLatin1Char('x'));
+        if (parts.size() != 2)
+            continue;
+        const QSize parsed(parts.at(0).toInt(), parts.at(1).toInt());
+        if (!parsed.isValid())
+            continue;
+        if (line.startsWith(QStringLiteral("Override size")))
+            override = parsed;
+        else if (line.startsWith(QStringLiteral("Physical size")))
+            physical = parsed;
+    }
+    return override.isValid() ? override : physical;
+}
+
+QSize Places::scrcpyWindowSize(QSize device, QSize screen) {
+    if (!device.isValid() || !screen.isValid())
+        return {};
+    // 90% of the screen at most, the phone's shape exactly: on an
+    // ultrawide a portrait phone is height-bound, a landscape one
+    // width-bound.
+    const QSize room(screen.width() * 9 / 10, screen.height() * 9 / 10);
+    QSize window = device;
+    window.scale(room, Qt::KeepAspectRatio);
+    return window.isValid() ? window : QSize();
+}
+
+QList<Places::AdbWireless> Places::parseAdbDevices(const QString &output) {
+    QList<AdbWireless> phones;
+    for (const QString &line : output.split(QLatin1Char('\n'))) {
+        const QStringList fields = line.simplified().split(QLatin1Char(' '));
+        // "192.168.1.64:37123 device product:… model:SM_S928B …":
+        // a wireless endpoint is an ip:port serial in state device.
+        // USB serials and unauthorized/offline phones are not rows.
+        if (fields.size() < 2 || fields.at(1) != QStringLiteral("device"))
+            continue;
+        const QString endpoint = fields.first();
+        const QString host = endpoint.section(QLatin1Char(':'), 0, -2);
+        bool portOk = false;
+        endpoint.section(QLatin1Char(':'), -1).toInt(&portOk);
+        if (!portOk || host.count(QLatin1Char('.')) != 3)
+            continue;
+        AdbWireless phone;
+        phone.endpoint = endpoint;
+        for (const QString &field : fields)
+            if (field.startsWith(QStringLiteral("model:")))
+                phone.model = field.mid(6).replace(QLatin1Char('_'), QLatin1Char(' '));
+        phones << phone;
+    }
+    return phones;
+}
+
+QStringList Places::parseAdbMdns(const QString &output) {
+    QStringList endpoints;
+    for (const QString &line : output.split(QLatin1Char('\n'))) {
+        // "adb-RQCXA08VBFB-… _adb-tls-connect._tcp 192.168.1.64:37123"
+        // Pairing services (_adb-tls-pairing._tcp) can't be connected
+        // to without the code on the phone, so they don't count.
+        if (!line.contains(QStringLiteral("_adb-tls-connect._tcp")))
+            continue;
+        const QString endpoint = line.simplified().section(QLatin1Char(' '), -1);
+        if (endpoint.contains(QLatin1Char(':')) && !endpoints.contains(endpoint))
+            endpoints << endpoint;
+    }
+    return endpoints;
+}
+
+QStringList Places::parseAdbPairing(const QString &output) {
+    QStringList endpoints;
+    for (const QString &line : output.split(QLatin1Char('\n'))) {
+        if (!line.contains(QStringLiteral("_adb-tls-pairing._tcp")))
+            continue;
+        const QString endpoint = line.simplified().section(QLatin1Char(' '), -1);
+        if (endpoint.contains(QLatin1Char(':')) && !endpoints.contains(endpoint))
+            endpoints << endpoint;
+    }
+    return endpoints;
+}
+
+QString Places::adbMountPoint(const QString &runtimeDir, const QString &endpoint) {
+    QString safe;
+    for (const QChar character : endpoint)
+        safe += character.isLetterOrNumber() || character == QLatin1Char('.')
+                        || character == QLatin1Char('-')
+                    ? character
+                    : QLatin1Char('-');
+    const QString base = runtimeDir.isEmpty() ? QDir::tempPath() : runtimeDir;
+    return base + QStringLiteral("/folio/adb/") + safe;
+}
+
+QStringList Places::adbfsArguments(const QString &mountPoint) {
+    // The primary storage as the root, not the whole device tree:
+    // /storage/self/primary is where the person's files live.
+    return {mountPoint, QStringLiteral("-o"), QStringLiteral("modules=subdir"),
+            QStringLiteral("-o"), QStringLiteral("subdir=/storage/self/primary")};
+}
+
+QVariantList Places::adbWirelessDevices(const QList<AdbWireless> &phones,
+                                        const QSet<QString> &usbSerials,
+                                        const QString &runtimeDir,
+                                        const QSet<QString> &mountedEndpoints) {
+    QVariantList mounted, unmounted;
+    for (const AdbWireless &phone : phones) {
+        // The same phone on the cable is already a row, over the
+        // better transport; wireless is for when the cable isn't.
+        if (!phone.serial.isEmpty() && usbSerials.contains(phone.serial))
+            continue;
+        const QString identity = QStringLiteral("adb-wireless://") + phone.endpoint;
+        const bool isMounted = mountedEndpoints.contains(phone.endpoint);
+        const QString point = adbMountPoint(runtimeDir, phone.endpoint);
+        QVariantMap row{{"name", phone.model.isEmpty()
+                                     ? tr("Android (WiFi)")
+                                     : tr("%1 (WiFi)").arg(phone.model)},
+                        {"path", isMounted ? point : QString()},
+                        {"icon", QStringLiteral("phone")},
+                        {"release", isMounted ? QStringLiteral("unmount") : QString()},
+                        {"free", qint64(-1)},
+                        {"identity", identity},
+                        {"uri", identity},
+                        {"adbSerial", phone.endpoint},
+                        {"disk", QString()},
+                        {"filesystem", QString()},
+                        {"volumeKey", QString()}};
+        if (isMounted) {
+            row.insert("mounts", QStringList{point});
+            mounted << row;
+        } else {
+            row.insert("volume", identity);
+            unmounted << row;
+        }
+    }
+    return mounted + unmounted;
 }
 
 QString Places::afcDeviceName(const QString &name) {
@@ -1114,7 +1257,11 @@ void Places::forceWrite(const QVariantMap &row, const QString &returnPath) {
 
 void Places::controlDevice(const QVariantMap &row, bool screenOff) {
     const QString name = row.value("name").toString();
-    const QString serial = androidSerial(row.value("uri").toString());
+    // A wireless row carries its ip:port endpoint as the serial;
+    // scrcpy speaks adb either way.
+    const QString serial = row.value("adbSerial").toString().isEmpty()
+                               ? androidSerial(row.value("uri").toString())
+                               : row.value("adbSerial").toString();
     const QString scrcpy = QStandardPaths::findExecutable(QStringLiteral("scrcpy"));
     if (scrcpy.isEmpty()) {
         emit failed(tr("scrcpy isn't installed. Install it with: sudo pacman -S scrcpy"));
@@ -1126,9 +1273,28 @@ void Places::controlDevice(const QVariantMap &row, bool screenOff) {
     // authorized on the phone, and that must not fail silently.
     // A scrcpy still running after the grace period is the user's,
     // and its later exit (closing the window) says nothing.
+    // Ask the phone its shape first: without an explicit size a
+    // tiling window manager stretches scrcpy across the workspace
+    // and the portrait phone pillarboxes in the middle.
+    QSize window;
+    if (!serial.isEmpty()) {
+        const QString adb = QStandardPaths::findExecutable(QStringLiteral("adb"));
+        if (!adb.isEmpty()) {
+            QProcess sizing;
+            sizing.start(adb, {QStringLiteral("-s"), serial, QStringLiteral("shell"),
+                               QStringLiteral("wm"), QStringLiteral("size")});
+            if (sizing.waitForFinished(3000)) {
+                const QScreen *screen = QGuiApplication::primaryScreen();
+                if (screen)
+                    window = scrcpyWindowSize(
+                        parseWmSize(QString::fromUtf8(sizing.readAllStandardOutput())),
+                        screen->availableGeometry().size());
+            }
+        }
+    }
     auto *process = new QProcess(this);
     process->setProgram(scrcpy);
-    process->setArguments(scrcpyArguments(serial, name, screenOff));
+    process->setArguments(scrcpyArguments(serial, name, screenOff, window));
     process->setStandardInputFile(QProcess::nullDevice());
     auto *watching = new bool(true);
     connect(process, &QProcess::finished, this,
@@ -1159,6 +1325,61 @@ void Places::controlDevice(const QVariantMap &row, bool screenOff) {
             });
     QTimer::singleShot(5000, process, [watching] { *watching = false; });
     process->start();
+}
+
+void Places::pairAdb(const QString &endpoint, const QString &code) {
+    const QString trimmed = code.trimmed();
+    const bool sixDigits = trimmed.size() == 6
+        && std::all_of(trimmed.begin(), trimmed.end(),
+                       [](const QChar character) { return character.isDigit(); });
+    if (endpoint.isEmpty() || !sixDigits) {
+        emit pairingFinished(false, tr("Enter the 6-digit code the phone shows."));
+        return;
+    }
+    const QString adb = QStandardPaths::findExecutable(QStringLiteral("adb"));
+    if (adb.isEmpty()) {
+        emit pairingFinished(false, tr("adb isn't installed. On Arch: sudo pacman -S android-tools"));
+        return;
+    }
+    auto *watcher = new QFutureWatcher<QPair<bool, QString>>(this);
+    auto running = std::make_shared<QEventLoopLocker>();
+    connect(watcher, &QFutureWatcherBase::finished, this,
+            [this, watcher, running] {
+                Q_UNUSED(running);
+                const auto result = watcher->result();
+                watcher->deleteLater();
+                if (result.first) {
+                    // Paired: forget the connect attempt that was
+                    // refused before, and let discovery connect,
+                    // list and auto-mount the phone.
+                    m_adbConnectTried.clear();
+                    refresh();
+                }
+                emit pairingFinished(result.first, result.second);
+            });
+    watcher->setFuture(QtConcurrent::run([adb, endpoint, trimmed] {
+        QProcess process;
+        process.setProcessChannelMode(QProcess::MergedChannels);
+        process.start(adb, {QStringLiteral("pair"), endpoint});
+        if (!process.waitForStarted(3000))
+            return qMakePair(false, process.errorString());
+        // The code travels over stdin, never argv (visible in ps)
+        // and never a log.
+        process.write(trimmed.toUtf8() + '\n');
+        process.closeWriteChannel();
+        if (!process.waitForFinished(20000)) {
+            process.kill();
+            return qMakePair(false, Places::tr("Pairing took too long. Keep the phone's pairing dialog open and try again."));
+        }
+        const QString output = QString::fromUtf8(process.readAll()).trimmed();
+        if (process.exitCode() == 0
+            && output.contains(QStringLiteral("Successfully paired"), Qt::CaseInsensitive))
+            return qMakePair(true, Places::tr("Paired. The phone now mounts over WiFi when it's on this network."));
+        QString reason = output.section(QLatin1Char('\n'), -1).trimmed();
+        if (reason.isEmpty())
+            reason = Places::tr("adb refused the pairing.");
+        return qMakePair(false, reason);
+    }));
 }
 
 void Places::requestDeviceInfo(const QVariantMap &row) {
@@ -1310,6 +1531,223 @@ QVariantMap Places::readDeviceInfo(const QVariantMap &row) {
     }
     return {{"name", name}, {"detail", detail}, {"diskSize", qint64(0)},
             {"partitions", partitions}};
+}
+
+namespace {
+
+// adb, asked quickly: discovery runs on the sidebar's poll, and a
+// phone that doesn't answer must not hold the window up.
+QString runAdb(const QStringList &arguments) {
+    const QString adb = QStandardPaths::findExecutable(QStringLiteral("adb"));
+    if (adb.isEmpty())
+        return {};
+    QProcess process;
+    process.setProcessChannelMode(QProcess::MergedChannels);
+    process.start(adb, arguments);
+    if (!process.waitForStarted(2000) || !process.waitForFinished(3000)) {
+        process.kill();
+        return {};
+    }
+    return QString::fromUtf8(process.readAll());
+}
+
+bool isMountedAt(const QString &point) {
+    QFile mountinfo(QStringLiteral("/proc/self/mountinfo"));
+    if (!mountinfo.open(QIODevice::ReadOnly))
+        return false;
+    const QString text = QString::fromUtf8(mountinfo.readAll());
+    return text.contains(QLatin1Char(' ') + point + QLatin1Char(' '));
+}
+
+} // namespace
+
+QVariantList Places::readAdbWirelessDevices(const QSet<QString> &usbSerials) {
+    if (QStandardPaths::findExecutable(QStringLiteral("adb")).isEmpty())
+        return {};
+    QList<AdbWireless> phones = parseAdbDevices(runAdb({QStringLiteral("devices"),
+                                                         QStringLiteral("-l")}));
+    QSet<QString> connected;
+    for (const AdbWireless &phone : phones)
+        connected.insert(phone.endpoint);
+    // Nearby, paired before, but not connected (the phone came home,
+    // Folio restarted): one `adb connect` per endpoint per session.
+    // An unpaired phone refuses — its pairing code is the person's
+    // to give, in Wireless debugging settings, once.
+    const QString mdnsOutput = runAdb({QStringLiteral("mdns"),
+                                       QStringLiteral("services")});
+    const QStringList discovered = parseAdbMdns(mdnsOutput);
+    const QStringList pairing = parseAdbPairing(mdnsOutput);
+    m_adbPairingEndpoint = pairing.value(0);
+    bool triedConnect = false;
+    for (const QString &endpoint : discovered) {
+        if (connected.contains(endpoint) || m_adbConnectTried.contains(endpoint))
+            continue;
+        m_adbConnectTried.insert(endpoint);
+        triedConnect = true;
+        runAdb({QStringLiteral("connect"), endpoint});
+    }
+    if (triedConnect) {
+        phones = parseAdbDevices(runAdb({QStringLiteral("devices"), QStringLiteral("-l")}));
+        connected.clear();
+        for (const AdbWireless &phone : phones)
+            connected.insert(phone.endpoint);
+    }
+    // Endpoints gone from discovery may come back; let them retry.
+    m_adbConnectTried.intersect(QSet<QString>(discovered.begin(), discovered.end())
+                                    + connected);
+    m_adbAutoMounted.intersect(connected);
+
+    const QString runtimeDir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    QSet<QString> mountedEndpoints;
+    for (AdbWireless &phone : phones) {
+        if (!m_adbSerials.contains(phone.endpoint))
+            m_adbSerials.insert(
+                phone.endpoint,
+                runAdb({QStringLiteral("-s"), phone.endpoint, QStringLiteral("shell"),
+                        QStringLiteral("getprop"), QStringLiteral("ro.serialno")})
+                    .trimmed());
+        phone.serial = m_adbSerials.value(phone.endpoint);
+        if (isMountedAt(adbMountPoint(runtimeDir, phone.endpoint)))
+            mountedEndpoints.insert(phone.endpoint);
+    }
+    QVariantList rows = adbWirelessDevices(phones, usbSerials, runtimeDir, mountedEndpoints);
+    // A phone advertising pairing but not connectable yet gets a
+    // row of its own, so pairing starts from Devices instead of a
+    // terminal. With the cable plugged in the USB row carries the
+    // pairing entry instead (mountsRead), so no second row here.
+    if (usbSerials.isEmpty()) {
+        for (const QString &endpoint : pairing) {
+            const QString host = endpoint.section(QLatin1Char(':'), 0, -2);
+            const bool known = std::any_of(
+                phones.begin(), phones.end(), [&host](const AdbWireless &phone) {
+                    return phone.endpoint.section(QLatin1Char(':'), 0, -2) == host;
+                });
+            if (known)
+                continue;
+            rows << QVariantMap{{"name", tr("Android (WiFi)")},
+                                {"path", QString()},
+                                {"icon", QStringLiteral("phone")},
+                                {"release", QString()},
+                                {"free", qint64(-1)},
+                                {"identity", QStringLiteral("adb-pair://") + endpoint},
+                                {"uri", QStringLiteral("adb-pair://") + endpoint},
+                                {"pairEndpoint", endpoint},
+                                {"disk", QString()},
+                                {"filesystem", QString()},
+                                {"volumeKey", QString()}};
+        }
+    }
+    // Present and paired means mount it, as asked: once per
+    // appearance, only when adbfs can, and never for a phone the
+    // cable already lists. A failed auto-mount isn't retried every
+    // poll; the row stays for a click.
+    if (!QStandardPaths::findExecutable(QStringLiteral("adbfs")).isEmpty()) {
+        for (const QVariant &rowValue : rows) {
+            const QVariantMap row = rowValue.toMap();
+            const QString endpoint = row.value("adbSerial").toString();
+            if (row.value("path").toString().isEmpty()
+                && !m_adbAutoMounted.contains(endpoint)) {
+                m_adbAutoMounted.insert(endpoint);
+                mountAdbWireless(row.value("identity").toString());
+            }
+        }
+    }
+    return rows;
+}
+
+void Places::mountAdbWireless(const QString &identity) {
+    const QString endpoint = identity.mid(QStringLiteral("adb-wireless://").size());
+    if (endpoint.isEmpty() || m_mounting.contains(identity))
+        return;
+    QString name;
+    for (const QVariant &d : m_devices)
+        if (d.toMap().value("identity").toString() == identity)
+            name = d.toMap().value("name").toString();
+    if (name.isEmpty())
+        name = tr("Android (WiFi)");
+    const QString adbfs = QStandardPaths::findExecutable(QStringLiteral("adbfs"));
+    if (adbfs.isEmpty()) {
+        emit failed(tr("Couldn't mount %1: %2")
+                        .arg(name, tr("adbfs isn't installed. On Arch: yay -S "
+                                      "adbfs-rootless-git")));
+        emit mounted(identity, {}, identity, {});
+        return;
+    }
+    const QString point = adbMountPoint(
+        QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation), endpoint);
+    if (isMountedAt(point)) {
+        emit mounted(identity, point, identity, {});
+        return;
+    }
+    if (!QDir().mkpath(point)) {
+        emit failed(tr("Couldn't mount %1: %2").arg(name, tr("couldn't make the mount folder %1").arg(point)));
+        emit mounted(identity, {}, identity, {});
+        return;
+    }
+    m_mounting.insert(identity, {identity, {}});
+    emit mountingChanged();
+    auto *watcher = new QFutureWatcher<QPair<int, QString>>(this);
+    auto running = std::make_shared<QEventLoopLocker>();
+    connect(watcher, &QFutureWatcherBase::finished, this,
+            [this, watcher, identity, name, point, running] {
+                Q_UNUSED(running);
+                const auto result = watcher->result();
+                watcher->deleteLater();
+                m_mounting.remove(identity);
+                emit mountingChanged();
+                refresh();
+                if (result.first != 0 || !isMountedAt(point)) {
+                    emit failed(tr("Couldn't mount %1: %2")
+                                    .arg(name, result.second.isEmpty()
+                                                   ? tr("adbfs refused the phone")
+                                                   : result.second.section(QLatin1Char('\n'), -1)));
+                    emit mounted(identity, {}, identity, {});
+                } else {
+                    emit mounted(identity, point, identity, {});
+                }
+            });
+    watcher->setFuture(QtConcurrent::run([adbfs, endpoint, point] {
+        QProcess process;
+        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+        environment.insert(QStringLiteral("ANDROID_SERIAL"), endpoint);
+        process.setProcessEnvironment(environment);
+        process.setProcessChannelMode(QProcess::MergedChannels);
+        process.start(adbfs, adbfsArguments(point));
+        if (!process.waitForStarted(5000))
+            return qMakePair(-1, process.errorString());
+        if (!process.waitForFinished(30000)) {
+            process.kill();
+            return qMakePair(-1, Places::tr("it took too long to answer"));
+        }
+        return qMakePair(process.exitCode(),
+                         QString::fromUtf8(process.readAll()).trimmed());
+    }));
+}
+
+void Places::ejectAdbWireless(const QVariantMap &drive) {
+    const QString path = drive.value("path").toString();
+    const QString name = drive.value("name").toString();
+    if (path.isEmpty() || m_releasingRoots.contains(path))
+        return;
+    leave(path);
+    m_releasingRoots.insert(path);
+    auto *watcher = new QFutureWatcher<QPair<int, QString>>(this);
+    auto running = std::make_shared<QEventLoopLocker>();
+    connect(watcher, &QFutureWatcherBase::finished, this,
+            [this, watcher, path, name, running] {
+                Q_UNUSED(running);
+                const auto result = watcher->result();
+                watcher->deleteLater();
+                m_releasingRoots.remove(path);
+                refresh();
+                if (result.first != 0)
+                    emit failed(tr("Couldn't unmount %1: %2")
+                                    .arg(name, result.second.section(QLatin1Char('\n'), -1)));
+            });
+    watcher->setFuture(QtConcurrent::run([path] {
+        return runHelper(QStringLiteral("fusermount3"),
+                         {QStringLiteral("-u"), path});
+    }));
 }
 
 QVariantList Places::readGvfsDevices() {
@@ -2017,8 +2455,27 @@ void Places::refreshDevices() {
 void Places::mountsRead() {
     QList<Mount> mounts = m_mounts.result();
     QVariantList devices = physicalDrives(mounts);
-    if (m_realHome)
-        devices += readGvfsDevices();
+    if (m_realHome) {
+        const QVariantList gvfs = readGvfsDevices();
+        devices += gvfs;
+        QSet<QString> usbSerials;
+        for (const QVariant &row : gvfs) {
+            const QString serial = androidSerial(row.toMap().value("uri").toString());
+            if (!serial.isEmpty())
+                usbSerials.insert(serial);
+        }
+        devices += readAdbWirelessDevices(usbSerials);
+        // The cable row offers WiFi pairing while the phone
+        // advertises it, so setup happens plugged in, once.
+        if (!m_adbPairingEndpoint.isEmpty())
+            for (QVariant &row : devices) {
+                QVariantMap map = row.toMap();
+                if (map.value("uri").toString().startsWith(QStringLiteral("mtp://"))) {
+                    map.insert("pairEndpoint", m_adbPairingEndpoint);
+                    row = map;
+                }
+            }
+    }
     if (devices != m_devices) {
         m_devices = devices;
         emit changed();
@@ -2046,6 +2503,11 @@ void Places::eject(const QString &path, const QString &expectedIdentity) {
     if (isGvfsDeviceUri(expectedIdentity)
         && drive.value("identity").toString() == expectedIdentity) {
         ejectGvfs(drive);
+        return;
+    }
+    if (expectedIdentity.startsWith(QStringLiteral("adb-wireless://"))
+        && drive.value("identity").toString() == expectedIdentity) {
+        ejectAdbWireless(drive);
         return;
     }
     const QString release = drive.value("release").toString();
@@ -2183,6 +2645,10 @@ void Places::mount(const QString &volume, const QString &expectedIdentity, const
         return;
     if (isGvfsDeviceUri(volume)) {
         mountGvfs(volume);
+        return;
+    }
+    if (volume.startsWith(QStringLiteral("adb-wireless://"))) {
+        mountAdbWireless(volume);
         return;
     }
     if (m_mounting.contains(volume)) {
