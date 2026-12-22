@@ -4091,7 +4091,7 @@ private slots:
         QVERIFY(root->property("driveAtCalls").toStringList().isEmpty());
 
         const int menuCount = driveMenu->property("count").toInt();
-        QCOMPARE(menuCount, 5);
+        QCOMPARE(menuCount, 6);
         auto menuItem = [&](int index) -> QQuickItem * {
             QQuickItem *item = nullptr;
             QMetaObject::invokeMethod(driveMenu, "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, index));
@@ -4099,13 +4099,17 @@ private slots:
         };
         QQuickItem *mountItem = menuItem(0);
         QQuickItem *releaseItem = menuItem(1);
-        QQuickItem *infoItem = menuItem(2);
-        QQuickItem *sepItem = menuItem(3);
-        QQuickItem *formatItem = menuItem(4);
-        QVERIFY(mountItem && releaseItem && infoItem && sepItem && formatItem);
+        QQuickItem *controlItem = menuItem(2);
+        QQuickItem *infoItem = menuItem(3);
+        QQuickItem *sepItem = menuItem(4);
+        QQuickItem *formatItem = menuItem(5);
+        QVERIFY(mountItem && releaseItem && controlItem && infoItem && sepItem && formatItem);
         QCOMPARE(mountItem->property("text").toString(), QString("Mount"));
         QCOMPARE(mountItem->property("shown").toBool(), true);
         QCOMPARE(releaseItem->property("shown").toBool(), false);
+        // Control Device is an Android phone's entry, not a drive's.
+        QCOMPARE(controlItem->property("text").toString(), QString("Control Device"));
+        QCOMPARE(controlItem->property("shown").toBool(), false);
         QCOMPARE(infoItem->property("text").toString(), QString("Device Info…"));
         QCOMPARE(infoItem->property("shown").toBool(), true);
         QCOMPARE(sepItem->property("shown").toBool(), false);
