@@ -14,6 +14,7 @@
 
 #include <csignal>
 #include <cstdio>
+#include <unistd.h>
 
 namespace PhoneWebcam {
 
@@ -29,6 +30,24 @@ QString unitPath() {
         + QStringLiteral("/systemd/user/") + serviceName();
 }
 
+QString sanitizeLabel(const QString &label) {
+    QString clean;
+    for (const QChar character : label) {
+        if (character.isLetterOrNumber() || character == QLatin1Char('-')
+            || character == QLatin1Char('_') || character == QLatin1Char('.'))
+            clean += character;
+        else if (!clean.isEmpty() && !clean.endsWith(QLatin1Char(' ')))
+            clean += QLatin1Char(' ');
+    }
+    // v4l2 card labels are truncated at 31 characters; a label that
+    // only matches before truncation would never be found again.
+    return clean.trimmed().left(31).trimmed();
+}
+
+bool validLabel(const QString &label) {
+    return !label.isEmpty() && label.size() <= 31 && sanitizeLabel(label) == label;
+}
+
 QStringList labelsFor(const QString &phoneName, const QList<CameraInfo> &cameras) {
     QString base = phoneName.trimmed();
     base.remove(QStringLiteral(" (WiFi)"));
@@ -36,17 +55,21 @@ QStringList labelsFor(const QString &phoneName, const QList<CameraInfo> &cameras
     // a model ("SM S928B") does.
     if (base.isEmpty() || base.contains(QStringLiteral("Android"), Qt::CaseInsensitive))
         base = QStringLiteral("Phone");
+    // Room for the facing and its number inside the 31-char label.
+    base = sanitizeLabel(base).left(20).trimmed();
+    if (base.isEmpty())
+        base = QStringLiteral("Phone");
     QStringList labels;
     QHash<QString, int> seen;
-    for (const CameraInfo &camera : cameras) {
-        QString facing = camera.facing;
+    for (const CameraInfo &camera : cameras.left(maxCameras)) {
+        QString facing = sanitizeLabel(camera.facing);
         if (!facing.isEmpty())
             facing[0] = facing.at(0).toUpper();
         if (facing.isEmpty())
             facing = QStringLiteral("Camera");
         const int nth = ++seen[facing];
-        labels << (nth == 1 ? QStringLiteral("%1 %2").arg(base, facing)
-                            : QStringLiteral("%1 %2 %3").arg(base, facing).arg(nth));
+        labels << sanitizeLabel(nth == 1 ? QStringLiteral("%1 %2").arg(base, facing)
+                                         : QStringLiteral("%1 %2 %3").arg(base, facing).arg(nth));
     }
     return labels;
 }
@@ -72,7 +95,12 @@ QStringList missingLabels(const QStringList &labels, const QMap<QString, QString
     return missing;
 }
 
-QString setupCommands(const QStringList &labels) {
+bool setupNeeded(const QStringList &labels, const QMap<QString, QString> &devices) {
+    return labels.isEmpty() || labels.size() > maxCameras
+        || !missingLabels(labels, devices).isEmpty();
+}
+
+QString modprobeOptions(const QStringList &labels) {
     // High video numbers, so a real webcam plugged in later keeps
     // the low ones apps default to.
     QStringList numbers;
@@ -81,16 +109,90 @@ QString setupCommands(const QStringList &labels) {
     QStringList quoted;
     for (const QString &label : labels)
         quoted << QStringLiteral("\"%1\"").arg(label);
-    const QString options = QStringLiteral("devices=%1 video_nr=%2 card_label=%3 exclusive_caps=0")
-                                .arg(labels.size())
-                                .arg(numbers.join(QLatin1Char(',')),
-                                     quoted.join(QLatin1Char(',')));
+    return QStringLiteral("devices=%1 video_nr=%2 card_label=%3 exclusive_caps=0")
+        .arg(labels.size())
+        .arg(numbers.join(QLatin1Char(',')), quoted.join(QLatin1Char(',')));
+}
+
+QString setupCommands(const QStringList &labels) {
     return QStringLiteral(
                "sudo pacman -S v4l2loopback-dkms\n"
                "echo 'options v4l2loopback %1' | sudo tee /etc/modprobe.d/folio-phone-webcam.conf\n"
                "echo v4l2loopback | sudo tee /etc/modules-load.d/folio-phone-webcam.conf\n"
                "sudo modprobe -r v4l2loopback; sudo modprobe v4l2loopback")
-        .arg(options);
+        .arg(modprobeOptions(labels));
+}
+
+namespace {
+
+bool writeRootFile(const QString &path, const QByteArray &contents) {
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly | QIODevice::Truncate)
+        && file.write(contents) == contents.size();
+}
+
+int runChecked(const QString &program, const QStringList &arguments, QString *output) {
+    QProcess process;
+    process.setProcessChannelMode(QProcess::MergedChannels);
+    process.start(program, arguments);
+    if (!process.waitForFinished(30000)) {
+        process.kill();
+        process.waitForFinished(1000);
+        return -1;
+    }
+    if (output)
+        *output = QString::fromUtf8(process.readAll()).trimmed();
+    return process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1;
+}
+
+} // namespace
+
+int runSetup(const QStringList &labels) {
+    auto fail = [](const QString &message) {
+        fprintf(stderr, "folio-phone-webcam-setup: %s\n", qPrintable(message));
+        return 1;
+    };
+    if (geteuid() != 0)
+        return fail(QStringLiteral("must run as root (through pkexec)"));
+    if (labels.isEmpty() || labels.size() > maxCameras)
+        return fail(QStringLiteral("expected 1-%1 camera labels").arg(maxCameras));
+    for (const QString &label : labels)
+        if (!validLabel(label))
+            return fail(QStringLiteral("refusing unsafe label"));
+    if (QSet<QString>(labels.constBegin(), labels.constEnd()).size() != labels.size())
+        return fail(QStringLiteral("duplicate labels"));
+    const QString modprobe = QStandardPaths::findExecutable(QStringLiteral("modprobe"));
+    if (modprobe.isEmpty())
+        return fail(QStringLiteral("modprobe not found"));
+    QString output;
+    if (runChecked(QStringLiteral("modinfo"), {QStringLiteral("v4l2loopback")}, &output) != 0)
+        return fail(QStringLiteral("v4l2loopback isn't installed; "
+                                   "install it with: sudo pacman -S v4l2loopback-dkms"));
+    if (!writeRootFile(QStringLiteral("/etc/modprobe.d/folio-phone-webcam.conf"),
+                       QStringLiteral("options v4l2loopback %1\n")
+                           .arg(modprobeOptions(labels))
+                           .toUtf8())
+        || !writeRootFile(QStringLiteral("/etc/modules-load.d/folio-phone-webcam.conf"),
+                          "v4l2loopback\n"))
+        return fail(QStringLiteral("couldn't write the module config in /etc"));
+    // Reload so the new labels/count take effect now, not at boot.
+    // A busy module (an app holding a camera) refuses to unload:
+    // the config is saved, so say so plainly instead of forcing it.
+    if (runChecked(modprobe, {QStringLiteral("-r"), QStringLiteral("v4l2loopback")},
+                   &output)
+        != 0)
+        return fail(QStringLiteral("config saved, but v4l2loopback is in use and "
+                                   "couldn't reload (%1). Close apps using the "
+                                   "phone cameras and turn Use as Webcam on again.")
+                        .arg(output));
+    if (runChecked(modprobe, {QStringLiteral("v4l2loopback")}, &output) != 0)
+        return fail(QStringLiteral("couldn't load v4l2loopback: %1").arg(output));
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        if (missingLabels(labels, videoDevices()).isEmpty())
+            return 0;
+        usleep(100000);
+    }
+    return fail(QStringLiteral("the virtual webcam devices didn't appear"));
 }
 
 QString unitContents(const QString &executable) {
@@ -111,7 +213,8 @@ QString unitContents(const QString &executable) {
 QByteArray configJson(const Config &config) {
     QJsonArray cameras;
     for (const Camera &camera : config.cameras)
-        cameras << QJsonObject{{"id", camera.id}, {"label", camera.label}};
+        cameras << QJsonObject{{"id", camera.id}, {"label", camera.label},
+                               {"facing", camera.facing}};
     const QJsonObject root{{"serial", config.serial},
                            {"name", config.name},
                            {"cameras", cameras}};
@@ -131,7 +234,8 @@ bool parseConfig(const QByteArray &json, Config *config) {
         if (!camera.value("id").toString().isEmpty()
             && !camera.value("label").toString().isEmpty())
             parsed.cameras << Camera{camera.value("id").toString(),
-                                     camera.value("label").toString()};
+                                     camera.value("label").toString(),
+                                     camera.value("facing").toString()};
     }
     if (parsed.serial.isEmpty() || parsed.cameras.isEmpty())
         return false;
@@ -346,8 +450,10 @@ private:
         if (missing != m_missingReported) {
             m_missingReported = missing;
             if (!missing.isEmpty())
-                log(QStringLiteral("loopback devices missing (%1); set them up with:\n%2")
-                        .arg(missing.join(QStringLiteral(", ")), setupCommands(labels)));
+                log(QStringLiteral("loopback devices don't match %1's cameras "
+                                   "(missing %2); turn Use as Webcam on in Folio "
+                                   "to set them up for this phone")
+                        .arg(m_config.name, missing.join(QStringLiteral(", "))));
         }
         return present;
     }

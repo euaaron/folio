@@ -277,6 +277,7 @@ Rectangle {
     Connections {
         target: places
         function onFailed(message) { sidebar.target.showMessage(message) }
+        function onWebcamSetupNeeded(name, labels) { if (sidebar.pane) sidebar.pane.openWebcamSetup(name, labels) }
         function onMounted(volume, root, identity, volumeKey) {
             const kept = []
             const matched = []

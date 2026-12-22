@@ -317,6 +317,14 @@ int main(int argc, char *argv[]) {
         app.setOrganizationName("folio");
         return PhoneWebcam::runDaemon(app.arguments().mid(2));
     }
+    // The one-time root setup for the virtual webcam devices, run
+    // through pkexec the first time a phone is used as a webcam.
+    if (argc > 1 && qstrcmp(argv[1], "phone-webcam-setup") == 0) {
+        QCoreApplication app(argc, argv);
+        app.setApplicationName("folio");
+        app.setOrganizationName("folio");
+        return PhoneWebcam::runSetup(app.arguments().mid(2));
+    }
 
     // Folio sets its own style, fonts and colors; the session's platform theme
     // (qtengine on Omarchy) would only add KF6 libraries and a portal read.

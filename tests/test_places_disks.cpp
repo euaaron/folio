@@ -1512,6 +1512,39 @@ private slots:
         QVERIFY(setup.contains("/etc/modprobe.d/folio-phone-webcam.conf"));
         QVERIFY(setup.contains("/etc/modules-load.d/folio-phone-webcam.conf"));
 
+        // Setup is per phone, never assumed: matching loopbacks need
+        // none, a different phone (or camera count) does, and the
+        // generated config follows the count — 2, 4 or 6 cameras.
+        QMap<QString, QString> matching;
+        for (int i = 0; i < labels.size(); ++i)
+            matching.insert(QString("/dev/video%1").arg(10 + i), labels.at(i));
+        QVERIFY(!PhoneWebcam::setupNeeded(labels, matching));
+        QVERIFY(PhoneWebcam::setupNeeded(labels, devices));
+        QVERIFY(PhoneWebcam::setupNeeded({"Pixel 9 Back", "Pixel 9 Front"}, matching));
+        for (const int count : {2, 4, 6}) {
+            QList<PhoneWebcam::CameraInfo> many;
+            for (int i = 0; i < count; ++i)
+                many << PhoneWebcam::CameraInfo{QString::number(i),
+                                                i % 2 ? "front" : "back"};
+            const QStringList manyLabels = PhoneWebcam::labelsFor("Pixel 9", many);
+            QCOMPARE(manyLabels.size(), count);
+            QVERIFY(PhoneWebcam::modprobeOptions(manyLabels)
+                        .startsWith(QString("devices=%1 ").arg(count)));
+        }
+        // A hostile or odd model string can't smuggle config or
+        // shell syntax into the root helper's labels.
+        const QStringList odd = PhoneWebcam::labelsFor(
+            "Evil\"; rm -rf / # $(reboot),x", infos);
+        for (const QString &label : odd) {
+            QVERIFY(PhoneWebcam::validLabel(label));
+            QVERIFY(!label.contains('"') && !label.contains(';')
+                    && !label.contains(',') && !label.contains('$'));
+        }
+        QVERIFY(!PhoneWebcam::validLabel("Bad\"Label"));
+        QVERIFY(!PhoneWebcam::validLabel("a,b"));
+        QVERIFY(!PhoneWebcam::validLabel(""));
+        QCOMPARE(PhoneWebcam::labelsFor("", infos).first(), QString("Phone Back"));
+
         // Config round-trips; the unit runs this binary's daemon.
         PhoneWebcam::Config config;
         config.serial = "RQCXA08VBFB";

@@ -1392,6 +1392,38 @@ bool writeFile(const QString &path, const QByteArray &contents) {
 
 } // namespace
 
+namespace {
+
+// Writes the service config/unit and turns it on. Empty on success.
+QString enableWebcamService(const QByteArray &configJson) {
+    if (!writeFile(PhoneWebcam::configPath(), configJson)
+        || !writeFile(PhoneWebcam::unitPath(),
+                      PhoneWebcam::unitContents(QCoreApplication::applicationFilePath())
+                          .toUtf8()))
+        return Places::tr("Couldn't write the webcam service's config.");
+    QString output;
+    runSystemctl({QStringLiteral("daemon-reload")});
+    if (runSystemctl({QStringLiteral("enable"), QStringLiteral("--now"),
+                      PhoneWebcam::serviceName()},
+                     &output)
+            != 0
+        || !webcamServiceActive())
+        return Places::tr("Couldn't start the webcam service: %1 "
+                          "(journalctl --user -u %2 says more)")
+            .arg(output, PhoneWebcam::serviceName());
+    return {};
+}
+
+struct WebcamToggle {
+    QString error;
+    QByteArray configJson;
+    QStringList labels;
+    QString phoneName;
+    bool needsSetup = false;
+};
+
+} // namespace
+
 bool Places::webcamRunning(const QVariantMap &) const {
     // One service, one phone: the entry reads the same on either of
     // the phone's rows, and turning it on from a row points the
@@ -1402,28 +1434,33 @@ bool Places::webcamRunning(const QVariantMap &) const {
 void Places::toggleWebcam(const QVariantMap &row) {
     const QString name = row.value("name").toString();
     const QString serial = rowSerial(row);
-    auto *watcher = new QFutureWatcher<QString>(this);
+    auto *watcher = new QFutureWatcher<WebcamToggle>(this);
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
-        const QString error = watcher->result();
+        const WebcamToggle result = watcher->result();
         watcher->deleteLater();
         emit webcamChanged();
-        if (!error.isEmpty())
-            emit failed(error);
+        if (result.needsSetup) {
+            m_pendingWebcamConfig = result.configJson;
+            m_pendingWebcamLabels = result.labels;
+            emit webcamSetupNeeded(result.phoneName, result.labels);
+        } else if (!result.error.isEmpty()) {
+            emit failed(result.error);
+        }
     });
-    watcher->setFuture(QtConcurrent::run([name, serial]() -> QString {
+    watcher->setFuture(QtConcurrent::run([name, serial]() -> WebcamToggle {
         if (webcamServiceActive()) {
             QString output;
             if (runSystemctl({QStringLiteral("disable"), QStringLiteral("--now"),
                               PhoneWebcam::serviceName()},
                              &output)
                 != 0)
-                return Places::tr("Couldn't stop the webcam service: %1").arg(output);
+                return {Places::tr("Couldn't stop the webcam service: %1").arg(output)};
             return {};
         }
         const QString scrcpy = QStandardPaths::findExecutable(QStringLiteral("scrcpy"));
         const QString adb = QStandardPaths::findExecutable(QStringLiteral("adb"));
         if (scrcpy.isEmpty() || adb.isEmpty())
-            return Places::tr("scrcpy isn't installed. Install it with: sudo pacman -S scrcpy");
+            return {Places::tr("scrcpy isn't installed. Install it with: sudo pacman -S scrcpy")};
         auto run = [](const QString &program, const QStringList &arguments) {
             QProcess process;
             process.setProcessChannelMode(QProcess::MergedChannels);
@@ -1444,9 +1481,9 @@ void Places::toggleWebcam(const QVariantMap &row) {
         const QList<PhoneCamera> cameras =
             parseListCameras(run(scrcpy, listArguments));
         if (cameras.isEmpty())
-            return Places::tr("Couldn't list %1's cameras. Is USB debugging on "
-                              "and this computer authorized on the phone?")
-                .arg(name);
+            return {Places::tr("Couldn't list %1's cameras. Is USB debugging on "
+                               "and this computer authorized on the phone?")
+                        .arg(name)};
         QString hardwareSerial = serial;
         if (serial.contains(QLatin1Char(':')))
             hardwareSerial = run(adb, {QStringLiteral("-s"), serial, QStringLiteral("shell"),
@@ -1469,35 +1506,69 @@ void Places::toggleWebcam(const QVariantMap &row) {
             infos << PhoneWebcam::CameraInfo{camera.id, camera.facing};
         const QString phoneName = model.isEmpty() ? name : model;
         const QStringList labels = PhoneWebcam::labelsFor(phoneName, infos);
-        const QStringList missing =
-            PhoneWebcam::missingLabels(labels, PhoneWebcam::videoDevices());
-        if (!missing.isEmpty())
-            return Places::tr("The phone's cameras need virtual webcam devices "
-                              "first. Set them up once with:\n%1\nThen turn Use as "
-                              "Webcam on again.")
-                .arg(PhoneWebcam::setupCommands(labels));
         PhoneWebcam::Config config;
         config.serial = hardwareSerial;
         config.name = phoneName;
-        for (int i = 0; i < cameras.size(); ++i)
-            config.cameras << PhoneWebcam::Camera{cameras.at(i).id, labels.at(i)};
-        if (!writeFile(PhoneWebcam::configPath(), PhoneWebcam::configJson(config))
-            || !writeFile(PhoneWebcam::unitPath(),
-                          PhoneWebcam::unitContents(
-                              QCoreApplication::applicationFilePath())
-                              .toUtf8()))
-            return Places::tr("Couldn't write the webcam service's config.");
-        QString output;
-        runSystemctl({QStringLiteral("daemon-reload")});
-        if (runSystemctl({QStringLiteral("enable"), QStringLiteral("--now"),
-                          PhoneWebcam::serviceName()},
-                         &output)
-                != 0
-            || !webcamServiceActive())
-            return Places::tr("Couldn't start the webcam service: %1 "
-                              "(journalctl --user -u %2 says more)")
-                .arg(output, PhoneWebcam::serviceName());
-        return {};
+        for (int i = 0; i < labels.size(); ++i)
+            config.cameras << PhoneWebcam::Camera{cameras.at(i).id, labels.at(i),
+                                                  cameras.at(i).facing};
+        WebcamToggle result;
+        result.configJson = PhoneWebcam::configJson(config);
+        result.labels = labels;
+        result.phoneName = phoneName;
+        // First use of this phone as a webcam — or a different
+        // phone than last time: the virtual devices don't match
+        // its cameras yet, so ask before the one admin step.
+        if (PhoneWebcam::setupNeeded(labels, PhoneWebcam::videoDevices())) {
+            result.needsSetup = true;
+            return result;
+        }
+        result.error = enableWebcamService(result.configJson);
+        return result;
+    }));
+}
+
+void Places::cancelWebcamSetup() {
+    m_pendingWebcamConfig.clear();
+    m_pendingWebcamLabels.clear();
+}
+
+void Places::confirmWebcamSetup() {
+    if (m_pendingWebcamConfig.isEmpty() || m_pendingWebcamLabels.isEmpty()) {
+        emit webcamSetupFinished(false, tr("Nothing to set up."));
+        return;
+    }
+    const QByteArray configJson = m_pendingWebcamConfig;
+    const QStringList labels = m_pendingWebcamLabels;
+    cancelWebcamSetup();
+    auto *watcher = new QFutureWatcher<QString>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
+        const QString error = watcher->result();
+        watcher->deleteLater();
+        emit webcamChanged();
+        emit webcamSetupFinished(error.isEmpty(), error);
+    });
+    watcher->setFuture(QtConcurrent::run([configJson, labels]() -> QString {
+        const QString pkexec = QStandardPaths::findExecutable(QStringLiteral("pkexec"));
+        if (pkexec.isEmpty())
+            return Places::tr("pkexec isn't installed, so Folio can't set up the "
+                              "virtual webcam devices. Set them up once with:\n%1")
+                .arg(PhoneWebcam::setupCommands(labels));
+        QProcess process;
+        process.setProcessChannelMode(QProcess::MergedChannels);
+        process.start(pkexec, QStringList{QCoreApplication::applicationFilePath(),
+                                          QStringLiteral("phone-webcam-setup")}
+                                  + labels);
+        if (!process.waitForFinished(120000)) {
+            process.kill();
+            return Places::tr("Setting up the virtual webcam devices timed out.");
+        }
+        const QString output = QString::fromUtf8(process.readAll()).trimmed();
+        if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
+            return output.isEmpty()
+                ? Places::tr("Setting up the virtual webcam devices was cancelled.")
+                : output;
+        return enableWebcamService(configJson);
     }));
 }
 

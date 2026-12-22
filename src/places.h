@@ -103,10 +103,14 @@ public:
     // the systemd user service (this binary, `folio phone-webcam`)
     // streams whichever one an app picks, windowless, for as long
     // as it's picked — with Folio closed, too. Off stops and
-    // disables the service. The loopback devices it needs are
-    // root's to create; missing ones say so through `failed`, with
-    // the exact setup commands.
+    // disables the service. The first time a phone is used this
+    // way — or a different phone, with different cameras — the
+    // virtual devices don't match yet: `webcamSetupNeeded` asks,
+    // and confirmWebcamSetup creates them through one pkexec
+    // prompt. No phone or camera count is assumed.
     Q_INVOKABLE void toggleWebcam(const QVariantMap &row);
+    Q_INVOKABLE void confirmWebcamSetup();
+    Q_INVOKABLE void cancelWebcamSetup();
     // Whether the service is running, for the menu entry's label.
     Q_INVOKABLE bool webcamRunning(const QVariantMap &row) const;
     // One camera as `scrcpy --list-cameras` reports it: its id, which
@@ -319,6 +323,10 @@ signals:
     // The webcam service started or stopped; menus re-ask
     // webcamRunning.
     void webcamChanged();
+    // This phone's cameras need virtual devices set up first;
+    // `labels` is what apps will list them as.
+    void webcamSetupNeeded(const QString &phoneName, const QStringList &labels);
+    void webcamSetupFinished(bool ok, const QString &message);
     // A forceWrite remount landed at `root`; panes that left for it may
     // come back to `returnPath` (the same folder, writable or not).
     void remounted(const QString &root, const QString &returnPath);
@@ -377,6 +385,9 @@ private:
     bool writeBookmarks(const QList<FolioBookmark> &bookmarks);
     QString userDirectory(int location, const QString &fallback) const;
 
+    // The webcam config waiting on its one-time setup dialog.
+    QByteArray m_pendingWebcamConfig;
+    QStringList m_pendingWebcamLabels;
     QString m_home;
     bool m_realHome;
     QVariantList m_places, m_pinned, m_views, m_devices;

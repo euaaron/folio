@@ -29,7 +29,12 @@ struct CameraInfo {
 struct Camera {
     QString id;
     QString label;
+    QString facing;
 };
+
+// Most phones report a handful of cameras; more than this is a
+// listing Folio won't turn into loopback devices.
+inline constexpr int maxCameras = 8;
 
 struct Config {
     // The phone's hardware serial: the service finds it on USB, or
@@ -56,12 +61,37 @@ QMap<QString, QString> videoDevices(const QString &sysfsRoot = QStringLiteral("/
 // The labels among `labels` no video device carries yet.
 QStringList missingLabels(const QStringList &labels, const QMap<QString, QString> &devices);
 
-// The one-time root setup that creates the loopback devices, as
-// commands to paste: one device per camera, high video numbers so
-// real webcams keep theirs, exclusive_caps=0 so apps list the
-// cameras before anything streams into them. Folio shows this when
-// the devices are missing; it never runs it (it takes sudo).
+// A label safe to put in a modprobe config and show to apps: plain
+// words only, whatever the phone calls itself. Device model strings
+// are untrusted input — they reach a root helper — so anything else
+// (quotes, commas, shell or config syntax) is dropped here, and the
+// helper re-checks with validLabel before writing anything.
+QString sanitizeLabel(const QString &label);
+bool validLabel(const QString &label);
+
+// Whether the loopbacks on offer already match this phone's
+// cameras. A different phone, or the same phone with a different
+// camera count, has labels no device carries: setup runs again and
+// regenerates them. Nothing assumes a particular phone.
+bool setupNeeded(const QStringList &labels, const QMap<QString, QString> &devices);
+
+// The modprobe options line creating one loopback per label: high
+// video numbers so real webcams keep theirs, exclusive_caps=0 so
+// apps list the cameras before anything streams into them.
+QString modprobeOptions(const QStringList &labels);
+
+// The one-time root setup as commands to paste, for the journal and
+// for anyone who'd rather do it by hand. The normal path is Folio
+// asking once, through pkexec, the first time a phone is used as a
+// webcam (runSetup below).
 QString setupCommands(const QStringList &labels);
+
+// `folio phone-webcam-setup LABEL…`: the root half of the one-time
+// setup, run through pkexec. Fixed paths, labels re-validated, no
+// shell: writes the modprobe and modules-load config for exactly
+// these labels, reloads v4l2loopback, and checks the devices
+// appeared. Refuses to run unprivileged.
+int runSetup(const QStringList &labels);
 
 // The systemd user unit that runs the service from this binary.
 QString unitContents(const QString &executable);

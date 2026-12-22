@@ -589,8 +589,16 @@
   "adbfs refused the phone": "adbfs refused the phone",
   "Couldn't stop the webcam service: %1": "Couldn't stop the webcam service: %1",
   "Couldn't list %1's cameras. Is USB debugging on and this computer authorized on the phone?": "Couldn't list %1's cameras. Is USB debugging on and this computer authorized on the phone?",
-  "The phone's cameras need virtual webcam devices first. Set them up once with:\n%1\nThen turn Use as Webcam on again.": "The phone's cameras need virtual webcam devices first. Set them up once with:\n%1\nThen turn Use as Webcam on again.",
   "Couldn't write the webcam service's config.": "Couldn't write the webcam service's config.",
   "Couldn't start the webcam service: %1 (journalctl --user -u %2 says more)": "Couldn't start the webcam service: %1 (journalctl --user -u %2 says more)",
-  "The phone's cameras become webcams other apps list; whichever one an app picks streams, with no window, even with Folio closed.": "The phone's cameras become webcams other apps list; whichever one an app picks streams, with no window, even with Folio closed."
+  "The phone's cameras become webcams other apps list; whichever one an app picks streams, with no window, even with Folio closed.": "The phone's cameras become webcams other apps list; whichever one an app picks streams, with no window, even with Folio closed.",
+  "Set up phone webcam": "Set up phone webcam",
+  "%1's cameras will appear in other apps as:": "%1's cameras will appear in other apps as:",
+  "Creating those virtual webcam devices is a one-time step that needs administrator permission. Folio asks once, then turns the webcam service on.": "Creating those virtual webcam devices is a one-time step that needs administrator permission. Folio asks once, then turns the webcam service on.",
+  "Set up": "Set up",
+  "Setting up…": "Setting up…",
+  "Nothing to set up.": "Nothing to set up.",
+  "pkexec isn't installed, so Folio can't set up the virtual webcam devices. Set them up once with:\n%1": "pkexec isn't installed, so Folio can't set up the virtual webcam devices. Set them up once with:\n%1",
+  "Setting up the virtual webcam devices timed out.": "Setting up the virtual webcam devices timed out.",
+  "Setting up the virtual webcam devices was cancelled.": "Setting up the virtual webcam devices was cancelled."
 }
