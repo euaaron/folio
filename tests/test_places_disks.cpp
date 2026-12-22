@@ -1339,10 +1339,10 @@ private slots:
         QCOMPARE(Places::apfsDataVolume(QStringLiteral(
                      "Volume 2 4444\n    Name:               Hackintosh - Data\n")), 2);
         QCOMPARE(Places::apfsDataVolume(QString()), -1);
-        QCOMPARE(Places::apfsMountPoint("aaron", "Macintosh HD"),
-                 QString("/run/media/aaron/Macintosh HD"));
-        QCOMPARE(Places::apfsMountPoint("aaron", "../etc"), QString("/run/media/aaron/---etc"));
-        QCOMPARE(Places::apfsMountPoint("aaron", ""), QString("/run/media/aaron/APFS"));
+        QCOMPARE(Places::apfsMountPoint("/run/user/1000", "Macintosh HD"),
+                 QString("/run/user/1000/folio/apfs/Macintosh HD"));
+        QCOMPARE(Places::apfsMountPoint("/run/user/1000", "../etc"), QString("/run/user/1000/folio/apfs/---etc"));
+        QCOMPARE(Places::apfsMountPoint("/run/user/1000", ""), QString("/run/user/1000/folio/apfs/APFS"));
     }
 
     void gvfsDevicesGroupAnAppleDeviceAlone()

@@ -120,9 +120,11 @@ public:
     // lists them ("Volume 4" blocks with Role/Name lines), or -1 when
     // there is none to pick: the caller mounts volume 0 instead.
     static int apfsDataVolume(const QString &apfsutilOutput);
-    // Where an APFS container mounts read-only: /run/media/<user>/
-    // <label>, the folder udisks would have used, label made safe.
-    static QString apfsMountPoint(const QString &user, const QString &label);
+    // Where an APFS container mounts read-only:
+    // <runtimeDir>/folio/apfs/<label>, label made safe. Not
+    // /run/media/<user>: udisks owns that folder and the user may
+    // only read it, so Folio cannot create a mount folder there.
+    static QString apfsMountPoint(const QString &runtimeDir, const QString &label);
 
     struct Mount {
         Mount() = default;

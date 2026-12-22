@@ -881,7 +881,7 @@ int Places::apfsDataVolume(const QString &apfsutilOutput) {
     return data;
 }
 
-QString Places::apfsMountPoint(const QString &user, const QString &label) {
+QString Places::apfsMountPoint(const QString &runtimeDir, const QString &label) {
     QString safe;
     for (const QChar character : label)
         safe += character.isLetterOrNumber() || character == QLatin1Char('-')
@@ -891,7 +891,8 @@ QString Places::apfsMountPoint(const QString &user, const QString &label) {
     safe = safe.trimmed();
     if (safe.isEmpty())
         safe = QStringLiteral("APFS");
-    return QStringLiteral("/run/media/") + user + QLatin1Char('/') + safe;
+    const QString base = runtimeDir.isEmpty() ? QDir::tempPath() : runtimeDir;
+    return base + QStringLiteral("/folio/apfs/") + safe;
 }
 
 namespace {
@@ -919,8 +920,9 @@ QPair<QString, QString> mountApfs(const QString &device, const QString &label) {
     const QString apfsFuse = QStandardPaths::findExecutable(QStringLiteral("apfs-fuse"));
     if (apfsFuse.isEmpty())
         return {{}, Places::tr("APFS opens read-only through apfs-fuse, which isn't installed. On Arch: yay -S apfs-fuse-git")};
-    const QString user = QString::fromUtf8(qgetenv("USER"));
-    const QString point = Places::apfsMountPoint(user, label);
+    const QString runtimeDir =
+        QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    const QString point = Places::apfsMountPoint(runtimeDir, label);
     if (!QDir().mkpath(point))
         return {{}, Places::tr("couldn't make the mount folder %1").arg(point)};
 
