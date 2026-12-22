@@ -61,7 +61,7 @@ QStringList labelsFor(const QString &phoneName, const QList<CameraInfo> &cameras
         base = QStringLiteral("Phone");
     QStringList labels;
     QHash<QString, int> seen;
-    for (const CameraInfo &camera : cameras.left(maxCameras)) {
+    for (const CameraInfo &camera : cameras.mid(0, maxCameras)) {
         QString facing = sanitizeLabel(camera.facing);
         if (!facing.isEmpty())
             facing[0] = facing.at(0).toUpper();

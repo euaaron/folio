@@ -1415,10 +1415,10 @@ QString enableWebcamService(const QByteArray &configJson) {
 }
 
 struct WebcamToggle {
-    QString error;
-    QByteArray configJson;
-    QStringList labels;
-    QString phoneName;
+    QString error = {};
+    QByteArray configJson = {};
+    QStringList labels = {};
+    QString phoneName = {};
     bool needsSetup = false;
 };
 
