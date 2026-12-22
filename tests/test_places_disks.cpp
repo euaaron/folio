@@ -1195,15 +1195,15 @@ private slots:
         // shadow mount of a device already listed are not.
         const QList<Places::GvfsVolume> volumes{
             {"mtp://SAMSUNG_Android_RQCXA08VBFB/", "SAMSUNG Android",
-             "/run/user/1000/gvfs/mtp:host=SAMSUNG_Android_RQCXA08VBFB", false, true},
+             "/run/user/1000/gvfs/mtp:host=SAMSUNG_Android_RQCXA08VBFB", {"phone"}, false, true},
             {"mtp://SAMSUNG_Android_RQCXA08VBFB/", "SAMSUNG Android",
-             "/run/user/1000/gvfs/mtp:host=SAMSUNG_Android_RQCXA08VBFB", false, true},
-            {"afc://00008103-000A1B2C3D4E5F6A/", "iPad", {}, false, false},
+             "/run/user/1000/gvfs/mtp:host=SAMSUNG_Android_RQCXA08VBFB", {"phone"}, false, true},
+            {"afc://00008103-000A1B2C3D4E5F6A/", "iPad", {}, {"phone"}, false, false},
             {"afc://00008103-000A1B2C3D4E5F6A:3/", "Documents on iPad",
-             "/run/user/1000/gvfs/afc:host=00008103-000A1B2C3D4E5F6A,port=3", true, true},
-            {"gphoto2://[usb:001,005]/", "Canon Camera", {}, false, false},
-            {"sftp://studio.example.ts.net/", "studio", {}, false, false},
-            {"file:///run/media/me/Photos", "Photos", "/run/media/me/Photos", true, true},
+             "/run/user/1000/gvfs/afc:host=00008103-000A1B2C3D4E5F6A,port=3", {"phone"}, true, true},
+            {"gphoto2://[usb:001,005]/", "Canon Camera", {}, {"camera-photo"}, false, false},
+            {"sftp://studio.example.ts.net/", "studio", {}, {}, false, false},
+            {"file:///run/media/me/Photos", "Photos", "/run/media/me/Photos", {}, true, true},
         };
         const QVariantList rows = Places::gvfsDevices(volumes);
         QCOMPARE(rows.size(), 4);
@@ -1215,12 +1215,23 @@ private slots:
         QCOMPARE(rows.at(1).toMap().value("name").toString(), QString("Documents on iPad"));
         QCOMPARE(rows.at(1).toMap().value("release").toString(), QString("eject"));
         // Unmounted ones follow, carrying their URI to mount by.
-        QCOMPARE(rows.at(2).toMap().value("name").toString(), QString("iPad"));
+        QCOMPARE(rows.at(2).toMap().value("name").toString(), QString("iPad (Media)"));
         QCOMPARE(rows.at(2).toMap().value("volume").toString(),
                  QString("afc://00008103-000A1B2C3D4E5F6A/"));
         QCOMPARE(rows.at(2).toMap().value("identity").toString(),
                  QString("afc://00008103-000A1B2C3D4E5F6A/"));
         QCOMPARE(rows.at(3).toMap().value("name").toString(), QString("Canon Camera"));
+        // Glyphs: phone for MTP/AFC, camera for PTP unless GIO calls the
+        // PTP device a phone.
+        QCOMPARE(rows.at(0).toMap().value("icon").toString(), QString("phone"));
+        QCOMPARE(rows.at(3).toMap().value("icon").toString(), QString("camera"));
+        QCOMPARE(Places::gvfsGlyph("gphoto2://[usb:001,005]/", {"phone"}), QString("phone"));
+        // The iPad's two AFC volumes are told apart by name.
+        QCOMPARE(Places::gvfsDisplayName("afc://udid:3/", "iPad"), QString("iPad (Documents)"));
+        QCOMPARE(Places::gvfsDisplayName("afc://udid:3/", "Documents on iPad"),
+                 QString("Documents on iPad"));
+        QCOMPARE(Places::gvfsDisplayName("mtp://phone/", "SAMSUNG Android"),
+                 QString("SAMSUNG Android"));
         QVERIFY(Places::isGvfsDeviceUri("mtp://phone/"));
         QVERIFY(!Places::isGvfsDeviceUri("smb://nas/photos"));
         QVERIFY(!Places::isGvfsDeviceUri("/org/freedesktop/UDisks2/block_devices/sdb1"));

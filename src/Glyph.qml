@@ -74,6 +74,8 @@ Item {
         case "recent": return circle(12, 12, 9) + "M12 7v5l3 2"
         case "trash": return "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"
         case "drive": return box(3, 6, 18, 12, r) + "M7 14h2"
+        case "phone": return box(7, 3, 10, 18, r) + "M10.5 18h3"
+        case "camera": return box(3, 8, 18, 12, r) + "M8 8l2-3h4l2 3" + circle(12, 14, 3)
         case "eject": return "M12 5l7 8H5zM5 18h14"
         case "mount": return "M12 14l7-8H5zM5 18h14"
         case "peer": return box(4, 4, 16, 11, r) + "M9 20h6M12 15v5"

@@ -120,6 +120,8 @@ public:
         QString uri;
         QString name;
         QString path;
+        // GIO's themed icon names ("phone", "camera-photo"), if it gave any.
+        QStringList icons;
         bool canEject = false;
         bool canUnmount = false;
     };
@@ -131,10 +133,19 @@ public:
     // their URI as "volume" to mount. One row per URI: GVfs also reports
     // shadow mounts of the same device, which are not separate rows.
     static QVariantList gvfsDevices(const QList<GvfsVolume> &volumes);
+    // The sidebar glyph: a camera for PTP, a phone for the rest, unless
+    // GIO's own icon says the PTP device is a phone.
+    static QString gvfsGlyph(const QString &uri, const QStringList &icons);
+    // An Apple device's two AFC volumes told apart: its app documents
+    // (port 3) keep GVfs's name for them, the media volume says so.
+    static QString gvfsDisplayName(const QString &uri, const QString &name);
     // A GVfs mount or release finished (called from GIO's callbacks).
-    void finishGvfsMount(const QString &uri, const QString &path, const QString &error);
+    // `request` tells a late answer to an earlier try (the device was
+    // unplugged and plugged back in) from the current one's.
+    void finishGvfsMount(const QString &uri, const QString &path, const QString &error,
+                         quint64 request);
     void finishGvfsRelease(const QString &path, const QString &name, bool ejecting,
-                            const QString &error);
+                            const QString &error, quint64 request);
 
 signals:
     void changed();
@@ -197,6 +208,11 @@ private:
         QString volumeKey;
     };
     QHash<QString, MountingEntry> m_mounting;
+    // GVfs mount/release tries in flight, by URI/path, so a stale
+    // callback can't clear or answer for a retry.
+    quint64 m_gvfsRequest = 0;
+    QHash<QString, quint64> m_gvfsMountRequests;
+    QHash<QString, quint64> m_gvfsReleaseRequests;
     // GVolumeMonitor, kept opaque so this header needs no GIO.
     void *m_volumeMonitor = nullptr;
 };
