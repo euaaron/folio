@@ -638,8 +638,11 @@ Rectangle {
                     id: driveRow
                     required property var modelData
                     required property int index
-                    readonly property bool unmounted: !!modelData.volume
-                    readonly property bool mounting: unmounted
+                    // A device half mounted (an iPad with only one of its two
+                    // volumes) still carries its volume, so a click completes
+                    // it, but it is not unmounted: it opens, and can eject.
+                    readonly property bool unmounted: !!modelData.volume && !modelData.path
+                    readonly property bool mounting: !!modelData.volume
                         && ((places.mounting !== undefined && places.mounting[modelData.volume] !== undefined
                              && (!modelData.identity || places.mounting[modelData.volume].identity === modelData.identity)
                              && (!modelData.volumeKey || places.mounting[modelData.volume].volumeKey === modelData.volumeKey))

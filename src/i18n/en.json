@@ -45,6 +45,7 @@
   "A screenful up or down": "A screenful up or down",
   "Add or remove one": "Add or remove one",
   "Add the exported folder, as in nfs://%1/export.": "Add the exported folder, as in nfs://%1/export.",
+  "Apps": "Apps",
   "Archive": "Archive",
   "Back": "Back",
   "Back / ahead 5 seconds": "Back / ahead 5 seconds",
@@ -180,7 +181,6 @@
     "one": "Do this for the other %Ln clash",
     "other": "Do this for the other %Ln clashes"
   },
-  "Documents": "Documents",
   "Domain or workgroup": "Domain or workgroup",
   "Drives can't be changed without udisks2.": "Drives can't be changed without udisks2.",
   "Drop to pin": "Drop to pin",

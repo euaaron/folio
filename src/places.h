@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QList>
 #include <QObject>
+#include <QPair>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -131,14 +132,25 @@ public:
     // Their sidebar rows, in the same shape as physicalDrives': mounted
     // ones first with how they're let go of, then unmounted ones with
     // their URI as "volume" to mount. One row per URI: GVfs also reports
-    // shadow mounts of the same device, which are not separate rows.
-    static QVariantList gvfsDevices(const QList<GvfsVolume> &volumes);
+    // shadow mounts of the same device, which are not separate rows. An
+    // Apple device is one row for both its AFC volumes (media, and app
+    // documents on port 3): its path is a staging folder under
+    // `runtimeDir` holding Media and Apps links to the two mounts, and
+    // it keeps its "volume" while either mount is still missing, so a
+    // click completes the pair before opening the staging folder.
+    static QVariantList gvfsDevices(const QList<GvfsVolume> &volumes,
+                                    const QString &runtimeDir = {});
     // The sidebar glyph: a camera for PTP, a phone for the rest, unless
     // GIO's own icon says the PTP device is a phone.
     static QString gvfsGlyph(const QString &uri, const QStringList &icons);
-    // An Apple device's two AFC volumes told apart: its app documents
-    // (port 3) keep GVfs's name for them, the media volume says so.
-    static QString gvfsDisplayName(const QString &uri, const QString &name);
+    // The device's own name from either AFC volume's: the documents
+    // volume is "Documents on iPad", the device is the iPad.
+    static QString afcDeviceName(const QString &name);
+    // Where an Apple device's staging folder lives, and the links it
+    // holds (link name -> mount root) for whichever volumes are mounted.
+    static QString afcStagingPath(const QString &runtimeDir, const QString &uri);
+    static QList<QPair<QString, QString>> afcStagingLinks(const QString &mediaPath,
+                                                           const QString &appsPath);
     // A GVfs mount or release finished (called from GIO's callbacks).
     // `request` tells a late answer to an earlier try (the device was
     // unplugged and plugged back in) from the current one's.
@@ -166,9 +178,21 @@ private:
     // The phones and cameras plugged in right now, through GVfs's volume
     // monitor. Empty when no backend knows any (no gvfs-afc, say), which
     // is how an iPad stays absent until its packages are installed.
-    QVariantList readGvfsDevices() const;
+    QVariantList readGvfsDevices();
     void mountGvfs(const QString &uri);
     void ejectGvfs(const QVariantMap &drive);
+    // One GVfs mount/release, started; the finishes above aggregate an
+    // Apple device's pair into the one row the sidebar asked about.
+    void startGvfsMount(const QString &uri, const QString &name);
+    bool startGvfsRelease(const QString &path, const QString &name, bool ejecting);
+    // The staging folder made to match the mounts, links only: a stale
+    // link is replaced, a real file in the way is left alone, and
+    // cleaning up removes links themselves, never what they point at.
+    // The folder is left read-only so its links can't be pasted over
+    // or deleted from inside Folio.
+    bool materializeAfcStaging(const QString &stagingPath, const QString &mediaPath,
+                               const QString &appsPath);
+    void removeAfcStaging(const QString &stagingPath);
     // GIO's volume-monitor callbacks, in places.cpp.
     static void gvfsChanged(void *monitor, void *volume, Places *self);
     // Every mount and its free space, read off the UI thread: reading them
@@ -213,6 +237,21 @@ private:
     quint64 m_gvfsRequest = 0;
     QHash<QString, quint64> m_gvfsMountRequests;
     QHash<QString, quint64> m_gvfsReleaseRequests;
+    // An Apple device's pair in flight, by the row's identity: which
+    // volumes/mounts are still pending, where the mounted ones landed,
+    // and what went wrong, so the row answers once for both.
+    struct AfcGroupRequest {
+        QString name;
+        QSet<QString> pending;
+        QHash<QString, QString> mountedPaths;
+        QStringList errors;
+        bool ejecting = false;
+    };
+    QHash<QString, AfcGroupRequest> m_afcMounts;
+    QHash<QString, AfcGroupRequest> m_afcReleases;
+    // Staging folders this process made, so a device that goes away
+    // takes its folder with it.
+    QSet<QString> m_afcStaging;
     // GVolumeMonitor, kept opaque so this header needs no GIO.
     void *m_volumeMonitor = nullptr;
 };

@@ -166,6 +166,8 @@ Places::Places(const QString &home, QObject *parent)
 }
 
 Places::~Places() {
+    for (const QString &stagingPath : m_afcStaging)
+        removeAfcStaging(stagingPath);
     if (m_volumeMonitor) {
         auto *monitor = static_cast<GVolumeMonitor *>(m_volumeMonitor);
         g_signal_handlers_disconnect_by_data(monitor, this);
@@ -636,47 +638,143 @@ QString Places::gvfsGlyph(const QString &uri, const QStringList &icons) {
                                                           : QStringLiteral("phone");
 }
 
-QString Places::gvfsDisplayName(const QString &uri, const QString &name) {
-    const QUrl url(uri);
-    if (url.scheme() != "afc" || name.isEmpty())
-        return name;
-    if (url.port() == 3)
-        return name.contains("Documents") ? name : name + " (" + tr("Documents") + ")";
-    return name + " (" + tr("Media") + ")";
+QString Places::afcDeviceName(const QString &name) {
+    QString device = name;
+    // GVfs names the documents volume for what it holds, in English
+    // whatever the locale: "Documents on iPad".
+    if (device.startsWith(QStringLiteral("Documents on ")))
+        device.remove(0, QStringLiteral("Documents on ").size());
+    if (device.endsWith(QStringLiteral(" (Documents)")))
+        device.chop(QStringLiteral(" (Documents)").size());
+    return device.isEmpty() ? name : device;
 }
 
-QVariantList Places::gvfsDevices(const QList<GvfsVolume> &volumes) {
+QString Places::afcStagingPath(const QString &runtimeDir, const QString &uri) {
+    if (runtimeDir.isEmpty())
+        return {};
+    QString device = QUrl(uri).host();
+    for (QChar &character : device)
+        if (!character.isLetterOrNumber() && character != '-' && character != '_'
+            && character != '.')
+            character = '-';
+    if (device.isEmpty() || device == "." || device == "..")
+        device = QStringLiteral("device");
+    return runtimeDir + "/folio/devices/" + device;
+}
+
+QList<QPair<QString, QString>> Places::afcStagingLinks(const QString &mediaPath,
+                                                        const QString &appsPath) {
+    QList<QPair<QString, QString>> links;
+    if (!mediaPath.isEmpty())
+        links << qMakePair(tr("Media"), mediaPath);
+    if (!appsPath.isEmpty())
+        links << qMakePair(tr("Apps"), appsPath);
+    return links;
+}
+
+QVariantList Places::gvfsDevices(const QList<GvfsVolume> &volumes, const QString &runtimeDir) {
     QVariantList mounted, unmounted;
     QSet<QString> seen;
+    QList<GvfsVolume> devices;
     for (const GvfsVolume &volume : volumes) {
         if (!isGvfsDeviceUri(volume.uri) || seen.contains(volume.uri))
             continue;
         seen.insert(volume.uri);
-        const bool isMounted = !volume.path.isEmpty();
-        const QString name = volume.name.isEmpty() ? QUrl(volume.uri).host() : volume.name;
-        QVariantMap row{{"name", gvfsDisplayName(volume.uri, name)},
-                        {"path", volume.path},
-                        {"icon", gvfsGlyph(volume.uri, volume.icons)},
-                        {"release", isMounted ? (volume.canEject ? "eject"
-                                                  : volume.canUnmount ? "unmount" : "")
-                                              : ""},
+        devices << volume;
+    }
+    QSet<QString> grouped;
+    for (const GvfsVolume &volume : devices) {
+        const QUrl url(volume.uri);
+        if (url.scheme() != "afc") {
+            const bool isMounted = !volume.path.isEmpty();
+            const QString name = volume.name.isEmpty() ? url.host() : volume.name;
+            QVariantMap row{{"name", name},
+                            {"path", volume.path},
+                            {"icon", gvfsGlyph(volume.uri, volume.icons)},
+                            {"release", isMounted ? (volume.canEject ? "eject"
+                                                      : volume.canUnmount ? "unmount" : "")
+                                                  : ""},
+                            {"free", qint64(-1)},
+                            {"identity", volume.uri},
+                            {"disk", QString()},
+                            {"filesystem", QString()},
+                            {"volumeKey", QString()}};
+            if (isMounted) {
+                row.insert("mounts", QStringList{volume.path});
+                mounted << row;
+            } else {
+                row.insert("volume", volume.uri);
+                unmounted << row;
+            }
+            continue;
+        }
+        // One row per Apple device: its media volume and its app
+        // documents (port 3) are the same iPad, opened through a
+        // staging folder with Media and Apps links to the two mounts.
+        const QString deviceKey = url.host().toLower();
+        if (grouped.contains(deviceKey))
+            continue;
+        grouped.insert(deviceKey);
+        const GvfsVolume *media = nullptr;
+        const GvfsVolume *apps = nullptr;
+        for (const GvfsVolume &candidate : devices) {
+            const QUrl candidateUrl(candidate.uri);
+            if (candidateUrl.scheme() != "afc" || candidateUrl.host().toLower() != deviceKey)
+                continue;
+            if (candidateUrl.port() == 3)
+                apps = &candidate;
+            else
+                media = &candidate;
+        }
+        const QString identity = "afc://" + url.host() + "/";
+        QString name = media && !media->name.isEmpty() ? media->name
+                       : apps                          ? afcDeviceName(apps->name)
+                                                       : url.host();
+        if (name.isEmpty())
+            name = url.host();
+        const QString mediaPath = media ? media->path : QString();
+        const QString appsPath = apps ? apps->path : QString();
+        const bool anyMounted = !mediaPath.isEmpty() || !appsPath.isEmpty();
+        const bool allMounted = (!media || !mediaPath.isEmpty()) && (!apps || !appsPath.isEmpty());
+        const bool canUnmount = (media && !mediaPath.isEmpty() && media->canUnmount)
+                                || (apps && !appsPath.isEmpty() && apps->canUnmount);
+        const bool canEject = (media && !mediaPath.isEmpty() && media->canEject)
+                              || (apps && !appsPath.isEmpty() && apps->canEject);
+        const QString stagingPath = afcStagingPath(runtimeDir, identity);
+        QVariantMap row{{"name", name},
+                        {"path", anyMounted ? (stagingPath.isEmpty()
+                                                   ? (mediaPath.isEmpty() ? appsPath : mediaPath)
+                                                   : stagingPath)
+                                            : QString()},
+                        {"icon", QStringLiteral("phone")},
+                        {"release", anyMounted ? (canUnmount ? "unmount" : canEject ? "eject" : "")
+                                               : ""},
                         {"free", qint64(-1)},
-                        {"identity", volume.uri},
+                        {"identity", identity},
                         {"disk", QString()},
                         {"filesystem", QString()},
-                        {"volumeKey", QString()}};
-        if (isMounted) {
-            row.insert("mounts", QStringList{volume.path});
-            mounted << row;
-        } else {
-            row.insert("volume", volume.uri);
-            unmounted << row;
-        }
+                        {"volumeKey", QString()},
+                        {"mediaUri", media ? media->uri : QString()},
+                        {"appsUri", apps ? apps->uri : QString()},
+                        {"mediaPath", mediaPath},
+                        {"appsPath", appsPath}};
+        QStringList mounts;
+        if (!mediaPath.isEmpty())
+            mounts << mediaPath;
+        if (!appsPath.isEmpty())
+            mounts << appsPath;
+        if (anyMounted)
+            row.insert("mounts", mounts);
+        // Kept while a mount is missing, so clicking the row completes
+        // the pair instead of opening half a device.
+        if (!allMounted)
+            row.insert("volume", identity);
+        (anyMounted ? mounted : unmounted) << row;
     }
     return mounted + unmounted;
 }
 
-QVariantList Places::readGvfsDevices() const {
+QVariantList Places::readGvfsDevices() {
     QList<GvfsVolume> volumes;
     GVolumeMonitor *monitor = g_volume_monitor_get();
     GList *list = g_volume_monitor_get_volumes(monitor);
@@ -752,7 +850,87 @@ QVariantList Places::readGvfsDevices() const {
     }
     g_list_free_full(mounts, g_object_unref);
     g_object_unref(monitor);
-    return gvfsDevices(volumes);
+    const QString runtimeDir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    QVariantList rows = gvfsDevices(volumes, runtimeDir);
+    // Apple devices' staging folders follow their mounts: made or
+    // refreshed while a volume is mounted, taken away when the device
+    // goes or is let go of, so no dangling Media/Apps links linger.
+    QSet<QString> staging;
+    for (QVariant &rowValue : rows) {
+        QVariantMap row = rowValue.toMap();
+        const QString mediaPath = row.value("mediaPath").toString();
+        const QString appsPath = row.value("appsPath").toString();
+        if (mediaPath.isEmpty() && appsPath.isEmpty())
+            continue;
+        const QString stagingPath = afcStagingPath(runtimeDir, row.value("identity").toString());
+        if (stagingPath.isEmpty())
+            continue;
+        if (materializeAfcStaging(stagingPath, mediaPath, appsPath)) {
+            staging.insert(stagingPath);
+        } else {
+            // No staging folder to open: the mount itself still is.
+            row.insert("path", mediaPath.isEmpty() ? appsPath : mediaPath);
+            rowValue = row;
+        }
+    }
+    for (const QString &stale : m_afcStaging - staging)
+        removeAfcStaging(stale);
+    m_afcStaging = staging;
+    return rows;
+}
+
+bool Places::materializeAfcStaging(const QString &stagingPath, const QString &mediaPath,
+                                   const QString &appsPath) {
+    if (stagingPath.isEmpty() || !QDir().mkpath(stagingPath))
+        return false;
+    QFile::setPermissions(stagingPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                            | QFileDevice::ExeOwner);
+    const auto links = afcStagingLinks(mediaPath, appsPath);
+    QStringList wanted;
+    for (const auto &link : links)
+        wanted << link.first;
+    // Links for volumes that are gone (and last locale's names for
+    // them) come out; only links, never what they pointed at.
+    for (const QString &name : {tr("Media"), tr("Apps"), QStringLiteral("Media"),
+                                QStringLiteral("Apps")}) {
+        const QString linkPath = stagingPath + "/" + name;
+        if (!wanted.contains(name) && QFileInfo(linkPath).isSymLink())
+            QFile::remove(linkPath);
+    }
+    bool any = false;
+    for (const auto &link : links) {
+        const QString linkPath = stagingPath + "/" + link.first;
+        const QFileInfo info(linkPath);
+        if (info.isSymLink() && info.symLinkTarget() == link.second) {
+            any = true;
+            continue;
+        }
+        if (info.isSymLink())
+            QFile::remove(linkPath);
+        else if (info.exists())
+            continue; // A real file in the way is the user's; leave it.
+        any = QFile::link(link.second, linkPath) || any;
+    }
+    // Read-only, so paste and delete in the staging root itself can't
+    // take the links out; inside Media and Apps nothing changes.
+    QFile::setPermissions(stagingPath, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+    return any;
+}
+
+void Places::removeAfcStaging(const QString &stagingPath) {
+    if (stagingPath.isEmpty())
+        return;
+    QFile::setPermissions(stagingPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                            | QFileDevice::ExeOwner);
+    for (const QString &name : {tr("Media"), tr("Apps"), QStringLiteral("Media"),
+                                QStringLiteral("Apps")}) {
+        const QString linkPath = stagingPath + "/" + name;
+        if (QFileInfo(linkPath).isSymLink())
+            QFile::remove(linkPath);
+    }
+    // Only ever the empty folder itself: anything else in there is
+    // not ours to delete through.
+    QDir().rmdir(stagingPath);
 }
 
 namespace {
@@ -826,28 +1004,7 @@ void gvfsReleased(GObject *source, GAsyncResult *result, gpointer data) {
 
 } // namespace
 
-void Places::mountGvfs(const QString &uri) {
-    if (m_mounting.contains(uri))
-        return;
-    QString name;
-    for (const QVariant &d : m_devices) {
-        const QVariantMap row = d.toMap();
-        if (row.value("identity").toString() != uri)
-            continue;
-        if (!row.value("path").toString().isEmpty()) {
-            emit mounted(uri, row.value("path").toString(), uri, {});
-            return;
-        }
-        name = row.value("name").toString();
-    }
-    if (name.isEmpty()) {
-        emit failed(tr("%1 is no longer there.").arg(QUrl(uri).host()));
-        emit mounted(uri, {}, uri, {});
-        refresh();
-        return;
-    }
-    m_mounting.insert(uri, {uri, {}});
-    emit mountingChanged();
+void Places::startGvfsMount(const QString &uri, const QString &name) {
     auto *request = new GvfsRequest{this, uri, name, {}, false, ++m_gvfsRequest};
     m_gvfsMountRequests.insert(uri, request->id);
     GFile *file = g_file_new_for_uri(uri.toUtf8().constData());
@@ -860,11 +1017,110 @@ void Places::mountGvfs(const QString &uri) {
     g_object_unref(file);
 }
 
+void Places::mountGvfs(const QString &uri) {
+    if (m_mounting.contains(uri))
+        return;
+    QVariantMap row;
+    for (const QVariant &d : m_devices) {
+        const QVariantMap candidate = d.toMap();
+        if (candidate.value("identity").toString() == uri
+            || candidate.value("mediaUri").toString() == uri
+            || candidate.value("appsUri").toString() == uri) {
+            row = candidate;
+            break;
+        }
+    }
+    const QString name = row.value("name").toString();
+    if (name.isEmpty()) {
+        emit failed(tr("%1 is no longer there.").arg(QUrl(uri).host()));
+        emit mounted(uri, {}, uri, {});
+        refresh();
+        return;
+    }
+    const QString identity = row.value("identity").toString();
+    const bool appleDevice = !row.value("mediaUri").toString().isEmpty()
+                             || !row.value("appsUri").toString().isEmpty();
+    if (!appleDevice) {
+        if (!row.value("path").toString().isEmpty()) {
+            emit mounted(uri, row.value("path").toString(), uri, {});
+            return;
+        }
+        m_mounting.insert(uri, {uri, {}});
+        emit mountingChanged();
+        startGvfsMount(uri, name);
+        return;
+    }
+    // Both AFC volumes mount for the one row; whichever is already
+    // mounted is kept, and the staging folder opens with what worked.
+    AfcGroupRequest group;
+    group.name = name;
+    const QHash<QString, QString> known{{row.value("mediaUri").toString(),
+                                         row.value("mediaPath").toString()},
+                                        {row.value("appsUri").toString(),
+                                         row.value("appsPath").toString()}};
+    for (auto it = known.cbegin(); it != known.cend(); ++it) {
+        if (it.key().isEmpty())
+            continue;
+        if (it.value().isEmpty())
+            group.pending.insert(it.key());
+        else
+            group.mountedPaths.insert(it.key(), it.value());
+    }
+    if (group.pending.isEmpty()) {
+        const QString stagingPath = afcStagingPath(
+            QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation), identity);
+        const bool staged = materializeAfcStaging(stagingPath, row.value("mediaPath").toString(),
+                                                  row.value("appsPath").toString());
+        if (staged)
+            m_afcStaging.insert(stagingPath);
+        emit mounted(identity, staged ? stagingPath : row.value("path").toString(), identity, {});
+        return;
+    }
+    m_afcMounts.insert(identity, group);
+    m_mounting.insert(identity, {identity, {}});
+    emit mountingChanged();
+    for (const QString &pending : group.pending)
+        startGvfsMount(pending, name);
+}
+
 void Places::finishGvfsMount(const QString &uri, const QString &path, const QString &error,
                              quint64 request) {
     if (m_gvfsMountRequests.value(uri) != request)
         return; // A late answer to an earlier try; a retry owns the row now.
     m_gvfsMountRequests.remove(uri);
+    // An Apple device's pair answers once, when both volumes have.
+    for (auto it = m_afcMounts.begin(); it != m_afcMounts.end(); ++it) {
+        if (!it->pending.contains(uri))
+            continue;
+        it->pending.remove(uri);
+        if (error.isEmpty() && !path.isEmpty())
+            it->mountedPaths.insert(uri, path);
+        else if (!error.isEmpty() && !it->errors.contains(error))
+            it->errors << error;
+        if (!it->pending.isEmpty())
+            return;
+        const QString identity = it.key();
+        const AfcGroupRequest group = it.value();
+        m_afcMounts.erase(it);
+        m_mounting.remove(identity);
+        emit mountingChanged();
+        refresh();
+        QString mediaPath, appsPath;
+        for (auto mounted = group.mountedPaths.cbegin(); mounted != group.mountedPaths.cend();
+             ++mounted)
+            (QUrl(mounted.key()).port() == 3 ? appsPath : mediaPath) = mounted.value();
+        const QString stagingPath = afcStagingPath(
+            QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation), identity);
+        const bool staged = materializeAfcStaging(stagingPath, mediaPath, appsPath);
+        if (staged)
+            m_afcStaging.insert(stagingPath);
+        if (!group.errors.isEmpty())
+            emit failed(tr("Couldn't mount %1: %2").arg(group.name, group.errors.join("; ")));
+        // Half a device still opens: what mounted is in the staging
+        // folder, and the failure above says what to fix for the rest.
+        emit mounted(identity, staged ? stagingPath : QString(), identity, {});
+        return;
+    }
     QString name;
     for (const QVariant &d : m_devices)
         if (d.toMap().value("identity").toString() == uri)
@@ -877,15 +1133,7 @@ void Places::finishGvfsMount(const QString &uri, const QString &path, const QStr
     emit mounted(uri, error.isEmpty() ? path : QString(), uri, {});
 }
 
-void Places::ejectGvfs(const QVariantMap &drive) {
-    const QString uri = drive.value("identity").toString();
-    const QString path = drive.value("path").toString();
-    const QString release = drive.value("release").toString();
-    if (release.isEmpty() || path.isEmpty() || m_releasingRoots.contains(path))
-        return;
-    leave(path);
-    m_releasingRoots.insert(path);
-
+bool Places::startGvfsRelease(const QString &path, const QString &name, bool ejecting) {
     GMount *found = nullptr;
     GVolumeMonitor *monitor = g_volume_monitor_get();
     GList *mounts = g_volume_monitor_get_mounts(monitor);
@@ -901,30 +1149,94 @@ void Places::ejectGvfs(const QVariantMap &drive) {
     }
     g_list_free_full(mounts, g_object_unref);
     g_object_unref(monitor);
-    if (!found) {
-        m_releasingRoots.remove(path);
-        refresh();
-        return;
-    }
-    auto *request = new GvfsRequest{this, uri, drive.value("name").toString(), path,
-                                    release == "eject", ++m_gvfsRequest};
+    if (!found)
+        return false;
+    auto *request = new GvfsRequest{this, {}, name, path, ejecting, ++m_gvfsRequest};
     m_gvfsReleaseRequests.insert(path, request->id);
     request->operation = g_mount_operation_new();
-    if (request->ejecting)
+    if (ejecting)
         g_mount_eject_with_operation(found, G_MOUNT_UNMOUNT_NONE, request->operation, nullptr,
                                      gvfsReleased, request);
     else
         g_mount_unmount_with_operation(found, G_MOUNT_UNMOUNT_NONE, request->operation, nullptr,
                                        gvfsReleased, request);
     g_object_unref(found);
+    return true;
+}
+
+void Places::ejectGvfs(const QVariantMap &drive) {
+    const QString identity = drive.value("identity").toString();
+    const QString path = drive.value("path").toString();
+    const QString release = drive.value("release").toString();
+    if (release.isEmpty() || path.isEmpty() || m_releasingRoots.contains(path))
+        return;
+    const bool appleDevice = !drive.value("mediaUri").toString().isEmpty()
+                             || !drive.value("appsUri").toString().isEmpty();
+    if (!appleDevice) {
+        leave(path);
+        m_releasingRoots.insert(path);
+        if (!startGvfsRelease(path, drive.value("name").toString(), release == "eject")) {
+            m_releasingRoots.remove(path);
+            refresh();
+        }
+        return;
+    }
+    // Both mounts let go together, and the staging folder with them.
+    QStringList mountPaths;
+    for (const QString &mountPath :
+         {drive.value("mediaPath").toString(), drive.value("appsPath").toString()})
+        if (!mountPath.isEmpty())
+            mountPaths << mountPath;
+    if (mountPaths.isEmpty() || m_afcReleases.contains(identity))
+        return;
+    leave(path);
+    m_releasingRoots.insert(path);
+    AfcGroupRequest group;
+    group.name = drive.value("name").toString();
+    group.ejecting = release == "eject";
+    for (const QString &mountPath : mountPaths) {
+        leave(mountPath);
+        m_releasingRoots.insert(mountPath);
+        group.pending.insert(mountPath);
+    }
+    m_afcReleases.insert(identity, group);
+    for (const QString &mountPath : mountPaths)
+        if (!startGvfsRelease(mountPath, group.name, group.ejecting))
+            finishGvfsRelease(mountPath, group.name, group.ejecting, {},
+                              m_gvfsReleaseRequests.value(mountPath));
 }
 
 void Places::finishGvfsRelease(const QString &path, const QString &name, bool ejecting,
                                const QString &error, quint64 request) {
-    if (m_gvfsReleaseRequests.value(path) != request)
+    if (m_gvfsReleaseRequests.contains(path) && m_gvfsReleaseRequests.value(path) != request)
         return;
     m_gvfsReleaseRequests.remove(path);
     m_releasingRoots.remove(path);
+    for (auto it = m_afcReleases.begin(); it != m_afcReleases.end(); ++it) {
+        if (!it->pending.contains(path))
+            continue;
+        it->pending.remove(path);
+        if (!error.isEmpty() && !it->errors.contains(error))
+            it->errors << error;
+        if (!it->pending.isEmpty())
+            return;
+        const QString identity = it.key();
+        const AfcGroupRequest group = it.value();
+        m_afcReleases.erase(it);
+        const QString stagingPath = afcStagingPath(
+            QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation), identity);
+        m_releasingRoots.remove(stagingPath);
+        if (group.errors.isEmpty()) {
+            removeAfcStaging(stagingPath);
+            m_afcStaging.remove(stagingPath);
+        }
+        refresh();
+        if (!group.errors.isEmpty())
+            emit failed(group.ejecting
+                            ? tr("Couldn't eject %1: %2").arg(group.name, group.errors.join("; "))
+                            : tr("Couldn't unmount %1: %2").arg(group.name, group.errors.join("; ")));
+        return;
+    }
     refresh();
     if (!error.isEmpty())
         emit failed(ejecting ? tr("Couldn't eject %1: %2").arg(name, error)
