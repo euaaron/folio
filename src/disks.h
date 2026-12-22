@@ -101,7 +101,10 @@ public:
     // Whether this machine has what it takes to make `type` (mkfs.exfat,
     // mkfs.fat…), as udisks says.
     virtual bool canFormat(const QString &type) = 0;
-    virtual QString mount(const QString &filesystem, QString *mountPoint = nullptr) = 0;
+    // Mounts with extra mount `options` ("ro", "force") when given;
+    // udisks still decides which options a filesystem may take.
+    virtual QString mount(const QString &filesystem, QString *mountPoint = nullptr,
+                          const QStringList &options = {}) = 0;
     // A file descriptor writing to the whole disk, which only udisks may
     // hand out. The caller closes it.
     virtual QString open(const Disk &disk, int *fd) = 0;

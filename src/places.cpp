@@ -606,6 +606,7 @@ QVariantList Places::physicalDrives(const QList<Mount> &mounts) {
                               {"release", release}, {"free", m.free}, {"identity", m.identity},
                               {"disk", m.disk}, {"filesystem", m.filesystem}, {"volumeKey", m.volumeKey},
                               {"mounts", m.mounts}, {"device", m.device}, {"total", m.total},
+                              {"readOnly", m.readOnly},
                               {"diskName", m.diskName}, {"diskSize", m.diskSize}};
     }
     // Unmounted filesystems follow the mounted ones, deduplicated against
@@ -802,6 +803,103 @@ QVariantMap Places::deviceAt(const QString &path) const {
             return row;
     }
     return {};
+}
+
+QVariantMap Places::readOnlyDevice(const QVariantList &devices, const QString &path) {
+    const QString clean = QDir::cleanPath(path);
+    QVariantMap best;
+    for (const QVariant &device : devices) {
+        const QVariantMap row = device.toMap();
+        const QString root = QDir::cleanPath(row.value("path").toString());
+        // Only a physical filesystem udisks can let go of and mount
+        // again: a phone's GVfs mount has no force to try.
+        if (!row.value("readOnly").toBool() || root.isEmpty()
+            || row.value("filesystem").toString().isEmpty())
+            continue;
+        if ((clean == root || clean.startsWith(root + QLatin1Char('/')))
+            && root.size() > QDir::cleanPath(best.value("path").toString()).size())
+            best = row;
+    }
+    return best;
+}
+
+QVariantMap Places::readOnlyDeviceAt(const QString &path) const {
+    return readOnlyDevice(m_devices, path);
+}
+
+bool Places::mountRetryReadOnly(const QString &error) {
+    // Answers read-only mounting cannot change: polkit said no, the
+    // drive is busy or gone, or it was swapped under the menu. Anything
+    // else (a dirty NTFS volume is the known one) may still open
+    // read-only, which beats not opening at all.
+    return !error.isEmpty()
+           && error != Disks::tr("Permission was refused.")
+           && error != Disks::tr("Something is still using it.")
+           && error != Disks::tr("The drive is gone.")
+           && error != tr("The drive was changed or removed.");
+}
+
+void Places::forceWrite(const QVariantMap &row, const QString &returnPath) {
+    const QString filesystem = row.value("filesystem").toString();
+    const QString root = QDir::cleanPath(row.value("path").toString());
+    const QString identity = row.value("identity").toString();
+    const QString name = row.value("name").toString();
+    if (filesystem.isEmpty() || root.isEmpty() || identity.isEmpty()
+        || m_releasingRoots.contains(root))
+        return;
+    leave(root);
+    m_releasingRoots.insert(root);
+
+    const auto disks = Disks::instance();
+    auto *watcher = new QFutureWatcher<QStringList>(this);
+    auto running = std::make_shared<QEventLoopLocker>();
+    connect(watcher, &QFutureWatcherBase::finished, this,
+            [this, watcher, root, returnPath, name, running] {
+                Q_UNUSED(running);
+                const QStringList answer = watcher->result();
+                watcher->deleteLater();
+                m_releasingRoots.remove(root);
+                refresh();
+                const QString landed = answer.value(0);
+                const QString error = answer.value(1);
+                if (!error.isEmpty())
+                    emit failed(tr("Couldn't force write on %1: %2").arg(name, error));
+                if (!landed.isEmpty()) {
+                    // Back to the same folder on the new mount, whose
+                    // root is usually the old one.
+                    QString back = landed;
+                    if (returnPath == root)
+                        back = landed;
+                    else if (returnPath.startsWith(root + QLatin1Char('/')))
+                        back = landed + returnPath.mid(root.size());
+                    emit remounted(landed, back);
+                }
+            });
+    watcher->setFuture(QtConcurrent::run([disks, filesystem, identity]() -> QStringList {
+        const std::optional<Disk> disk = disks->diskWithId(identity);
+        if (!disk)
+            return {{}, tr("The drive was changed or removed.")};
+        if (const QString error = disks->unmount(filesystem); !error.isEmpty())
+            return {{}, error};
+        QString mountPoint;
+        // "force" is ntfs3's word for mounting a dirty volume anyway;
+        // udisks only passes options its allow list names, so on a
+        // stock system this can be refused before the kernel is asked.
+        if (const QString error = disks->mount(filesystem, &mountPoint, {QStringLiteral("force")});
+            error.isEmpty())
+            return {QDir::cleanPath(mountPoint), {}};
+        else {
+            // Back to read-only, as it was, rather than left unmounted:
+            // the person still has their files, and the error says why
+            // writing was refused.
+            QString readOnlyPoint;
+            if (const QString readOnlyError =
+                    disks->mount(filesystem, &readOnlyPoint, {QStringLiteral("ro")});
+                readOnlyError.isEmpty())
+                return {QDir::cleanPath(readOnlyPoint), error};
+            return {{}, error};
+        }
+    }));
 }
 
 void Places::requestDeviceInfo(const QVariantMap &row) {
@@ -1601,6 +1699,7 @@ QList<Places::Mount> Places::readMounts() {
         Mount mount{root, device, type, v.name()};
         // A read-only medium (an installer image, a DVD) has nothing
         // free to speak of; it says nothing rather than "0 B free".
+        mount.readOnly = v.isReadOnly();
         mount.free = v.isReadOnly() ? -1 : v.bytesAvailable();
         mount.total = v.bytesTotal() > 0 ? v.bytesTotal() : -1;
         mounted << mount;
@@ -1913,8 +2012,15 @@ void Places::mount(const QString &volume, const QString &expectedIdentity, const
             return {shortestMount(vol->mounts), {}};
 
         QString mountPoint;
-        if (const QString error = disks->mount(volume, &mountPoint); !error.isEmpty())
-            return {{}, error};
+        if (const QString error = disks->mount(volume, &mountPoint); !error.isEmpty()) {
+            // A filesystem that won't mount writable (a dirty NTFS
+            // volume, say) may still open read-only; the pane says so
+            // and offers to force write. Only when that fails too is
+            // the first error the one worth showing.
+            if (!mountRetryReadOnly(error)
+                || !disks->mount(volume, &mountPoint, {QStringLiteral("ro")}).isEmpty())
+                return {{}, error};
+        }
         mountPoint = mountPoint.isEmpty() ? QString() : QDir::cleanPath(mountPoint);
         // If udisks answered AlreadyMounted without a path (or a fake didn't
         // populate mountPoint directly), read back where the volume landed.

@@ -89,6 +89,21 @@ public:
     // and answers with `deviceInfoReady`. Nothing is mounted to measure
     // it: an unmounted partition says so instead of its free space.
     Q_INVOKABLE void requestDeviceInfo(const QVariantMap &row);
+    // The read-only physical device `path` sits on (its root or a folder
+    // inside it), or empty: the pane's read-only banner asks. Only rows
+    // udisks can remount count, so a phone never offers to force write.
+    Q_INVOKABLE QVariantMap readOnlyDeviceAt(const QString &path) const;
+    static QVariantMap readOnlyDevice(const QVariantList &devices, const QString &path);
+    // Whether a failed mount is worth retrying read-only: a dirty or
+    // otherwise unwriteable filesystem may still open that way, where
+    // permission, busy and gone are answers read-only won't change.
+    static bool mountRetryReadOnly(const QString &error);
+    // Lets a read-only device go and mounts it again asking to write
+    // anyway ("force", for a dirty NTFS volume), coming back to
+    // `returnPath` through `remounted`; when forcing fails it mounts
+    // read-only again and `failed` says why. Never done unasked: the
+    // pane confirms first, as forcing can corrupt the volume.
+    Q_INVOKABLE void forceWrite(const QVariantMap &row, const QString &returnPath);
     // Which kind of device a row is: "afc", "gvfs" (MTP/PTP), or
     // "physical" (a drive udisks knows).
     static QString deviceInfoKind(const QVariantMap &row);
@@ -123,6 +138,10 @@ public:
         QString filesystem;
         QString volumeKey;
         QStringList mounts;
+        // Mounted read-only (a dirty NTFS volume Folio could only open
+        // that way, an installer image…): the pane says so, and offers
+        // to force write where udisks knows the filesystem.
+        bool readOnly = false;
     };
     // Combines UDisks disks with mounted filesystem details (free space, type,
     // device path), skipping system and ignored disks/partitions while keeping
@@ -194,6 +213,9 @@ signals:
                  const QString &volumeKey);
     // A requestDeviceInfo answer: {name, detail, partitions}.
     void deviceInfoReady(const QVariantMap &info);
+    // A forceWrite remount landed at `root`; panes that left for it may
+    // come back to `returnPath` (the same folder, writable or not).
+    void remounted(const QString &root, const QString &returnPath);
 
 private:
     friend class PlacesDisksTests;

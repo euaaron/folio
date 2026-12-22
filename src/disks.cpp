@@ -139,8 +139,12 @@ public:
         return available;
     }
 
-    QString mount(const QString &filesystem, QString *mountPoint = nullptr) override {
-        const QDBusMessage reply = call(filesystem, prefix + "Filesystem", "Mount", {QVariantMap()});
+    QString mount(const QString &filesystem, QString *mountPoint = nullptr,
+                  const QStringList &options = {}) override {
+        QVariantMap given;
+        if (!options.isEmpty())
+            given.insert(QStringLiteral("options"), options.join(QLatin1Char(',')));
+        const QDBusMessage reply = call(filesystem, prefix + "Filesystem", "Mount", {given});
         if (reply.type() != QDBusMessage::ErrorMessage) {
             if (mountPoint)
                 *mountPoint = reply.arguments().value(0).toString();

@@ -152,6 +152,21 @@ FocusScope {
     // Restore and Empty Trash. Nothing is renamed or made there: an item
     // without its note (or under another name) can't be restored.
     readonly property bool inTrash: fileOps.inTrash(backend.path)
+    // The read-only physical device this folder sits on, if any: its
+    // banner offers to force write. Re-read when the devices or the
+    // folder change.
+    readonly property var readOnlyDevice: (places.devices, places.readOnlyDeviceAt(backend.path))
+    property string forceReturnPath: ""
+    function confirmForceWrite() {
+        const device = pane.readOnlyDevice
+        if (!device || !device.name)
+            return
+        pane.forceReturnPath = backend.path
+        openConfirm(qsTr("Force write on %1?").arg(device.name),
+                    qsTr("%1 mounted read-only, usually because its filesystem is marked dirty (an unclean Windows shutdown, say). Forcing it writable can corrupt the volume and lose data. The safe repair is chkdsk in Windows for NTFS. Force it only if you accept that risk.").arg(device.name),
+                    qsTr("Try to force write"),
+                    () => places.forceWrite(device, pane.forceReturnPath), true)
+    }
     // Plugins' views list items, not files: there's nothing to copy, move,
     // rename, make, pin or preview there, only items to open.
     readonly property bool inView: backend.path.startsWith("plugin:")
@@ -308,6 +323,14 @@ FocusScope {
             if (backend.previewing)
                 backend.togglePreview("")
             backend.navigate(places.home)
+        }
+        // A force-write remount landed: the pane that asked comes back
+        // to the folder it left.
+        function onRemounted(root, returnPath) {
+            if (!pane.forceReturnPath)
+                return
+            pane.forceReturnPath = ""
+            backend.navigate(returnPath)
         }
     }
 
@@ -649,6 +672,38 @@ FocusScope {
                         loops: Animation.Infinite
                         easing.type: Easing.InOutSine
                     }
+                }
+            }
+        }
+
+        // A device that only mounted read-only (a dirty NTFS volume,
+        // say) says so in light purple, with the dangerous way out
+        // beside it: forcing write, confirmed first.
+        Rectangle {
+            id: readOnlyBanner
+            Layout.fillWidth: true
+            implicitHeight: Math.max(Math.round(40 * theme.textScale),
+                                     Math.ceil(readOnlyRow.implicitHeight) + 8)
+            visible: !!pane.readOnlyDevice && !!pane.readOnlyDevice.name
+            clip: true
+            color: Qt.tint(theme.background, Qt.alpha(theme.magenta, 0.32))
+            RowLayout {
+                id: readOnlyRow
+                anchors.fill: parent
+                anchors.leftMargin: 24
+                anchors.rightMargin: 12
+                spacing: 12
+                FolioText {
+                    Layout.fillWidth: true
+                    text: qsTr("Mounted in read-only mode.")
+                    color: theme.brightForeground
+                    elide: Text.ElideRight
+                }
+                PlainButton {
+                    focusPolicy: Qt.NoFocus
+                    implicitHeight: Math.max(Math.round(28 * theme.textScale), Math.ceil(implicitContentHeight) + 8)
+                    text: qsTr("Try to force write")
+                    onClicked: pane.confirmForceWrite()
                 }
             }
         }

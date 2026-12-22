@@ -136,8 +136,11 @@ public:
     bool canFormat(const QString &type) override { return !missing.contains(type); }
     // Mount paths returned by mount() for each filesystem object path.
     QHash<QString, QString> mountPoints;
-    QString mount(const QString &filesystem, QString *mountPoint = nullptr) override {
-        const QString error = made("mount " + filesystem, "mount");
+    QString mount(const QString &filesystem, QString *mountPoint = nullptr,
+                  const QStringList &options = {}) override {
+        const QString error = made("mount " + filesystem
+                                       + (options.isEmpty() ? QString() : " " + options.join(",")),
+                                   "mount");
         if (error.isEmpty() && mountPoint)
             *mountPoint = mountPoints.value(filesystem);
         return error;

@@ -1280,6 +1280,41 @@ private slots:
         QCOMPARE(unmounted.value("note").toString(), QString("Not mounted"));
     }
 
+    void readOnlyMountFallbackAndBanner()
+    {
+        // A mount that fails for a filesystem reason (a dirty NTFS
+        // volume) is retried read-only; permission, busy and gone are
+        // answers read-only cannot change.
+        QVERIFY(Places::mountRetryReadOnly("wrong fs type, bad option, bad superblock"));
+        QVERIFY(!Places::mountRetryReadOnly(""));
+        QVERIFY(!Places::mountRetryReadOnly(Disks::tr("Permission was refused.")));
+        QVERIFY(!Places::mountRetryReadOnly(Disks::tr("Something is still using it.")));
+        QVERIFY(!Places::mountRetryReadOnly(Disks::tr("The drive is gone.")));
+
+        // The banner shows on a read-only physical device and inside
+        // it, never on a writable one, a phone, or elsewhere.
+        const QVariantList devices{
+            QVariantMap{{"name", "arceus"}, {"path", "/run/media/me/arceus"},
+                        {"filesystem", "/org/freedesktop/UDisks2/block_devices/sda1"},
+                        {"readOnly", true}},
+            QVariantMap{{"name", "loki"}, {"path", "/run/media/me/loki"},
+                        {"filesystem", "/org/freedesktop/UDisks2/block_devices/nvme0n1p1"},
+                        {"readOnly", false}},
+            QVariantMap{{"name", "S24"}, {"path", "/run/user/1000/gvfs/mtp:host=s24"},
+                        {"readOnly", true}},
+        };
+        QCOMPARE(Places::readOnlyDevice(devices, "/run/media/me/arceus")
+                     .value("name").toString(),
+                 QString("arceus"));
+        QCOMPARE(Places::readOnlyDevice(devices, "/run/media/me/arceus/Filmes")
+                     .value("name").toString(),
+                 QString("arceus"));
+        QVERIFY(Places::readOnlyDevice(devices, "/run/media/me/loki").isEmpty());
+        QVERIFY(Places::readOnlyDevice(devices, "/run/media/me/arceus2").isEmpty());
+        QVERIFY(Places::readOnlyDevice(devices, "/run/user/1000/gvfs/mtp:host=s24").isEmpty());
+        QVERIFY(Places::readOnlyDevice(devices, "/home/me").isEmpty());
+    }
+
     void gvfsDevicesGroupAnAppleDeviceAlone()
     {
         // Only one AFC volume visible is still one row: unmounted it

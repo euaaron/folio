@@ -58,7 +58,7 @@ FolioDialog {
                 parts.push(Format.size(dialog.info.diskSize))
             return parts.join(" · ")
         }
-        color: theme.mutedForeground
+        color: theme.secondaryForeground
         wrapMode: Text.Wrap
     }
     Repeater {
@@ -87,7 +87,7 @@ FolioDialog {
                         parts.push(modelData.note)
                     return parts.join(" · ")
                 }
-                color: theme.mutedForeground
+                color: theme.secondaryForeground
                 wrapMode: Text.Wrap
             }
         }
