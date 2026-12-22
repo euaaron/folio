@@ -1315,6 +1315,36 @@ private slots:
         QVERIFY(Places::readOnlyDevice(devices, "/home/me").isEmpty());
     }
 
+    void deviceInfoDonutFractionsAndApfs()
+    {
+        // The donut's used slice: clamped, and -1 (no chart) when
+        // either number is unknown.
+        QCOMPARE(Places::usedFraction(1000, 250), 0.75);
+        QCOMPARE(Places::usedFraction(1000, 1000), 0.0);
+        QCOMPARE(Places::usedFraction(1000, 1200), 0.0);
+        QCOMPARE(Places::usedFraction(1000, -1), -1.0);
+        QCOMPARE(Places::usedFraction(-1, 0), -1.0);
+        // An unmounted partition still draws its share of the disk.
+        const QVariantMap share = Places::partitionInfo("loki", 1400, -1, "Not mounted", 2000);
+        QCOMPARE(share.value("usedFraction").toDouble(), -1.0);
+        QCOMPARE(share.value("shareFraction").toDouble(), 0.7);
+
+        // apfsutil lists the container's volumes; the Data one is
+        // where a person's files are, by role or by its "- Data" name.
+        const QString listed = QStringLiteral(
+            "Volume 0 1111\n    Role:               System\n    Name:               Macintosh HD\n"
+            "Volume 1 2222\n    Role:               Preboot\n    Name:               Preboot\n"
+            "Volume 4 3333\n    Role:               Data\n    Name:               Macintosh HD - Data\n");
+        QCOMPARE(Places::apfsDataVolume(listed), 4);
+        QCOMPARE(Places::apfsDataVolume(QStringLiteral(
+                     "Volume 2 4444\n    Name:               Hackintosh - Data\n")), 2);
+        QCOMPARE(Places::apfsDataVolume(QString()), -1);
+        QCOMPARE(Places::apfsMountPoint("aaron", "Macintosh HD"),
+                 QString("/run/media/aaron/Macintosh HD"));
+        QCOMPARE(Places::apfsMountPoint("aaron", "../etc"), QString("/run/media/aaron/---etc"));
+        QCOMPARE(Places::apfsMountPoint("aaron", ""), QString("/run/media/aaron/APFS"));
+    }
+
     void gvfsDevicesGroupAnAppleDeviceAlone()
     {
         // Only one AFC volume visible is still one row: unmounted it

@@ -18,6 +18,7 @@
   "%1 crashed.": "%1 crashed.",
   "%1 doesn't exist.": "%1 doesn't exist.",
   "%1 total": "%1 total",
+  "%1%": "%1%",
   "%1% used": "%1% used",
   "%1 free": "%1 free",
   "%1 has no record of where it came from.": "%1 has no record of where it came from.",
@@ -35,6 +36,12 @@
   "%1 × %2": "%1 × %2",
   "%1: %2": "%1: %2",
   "%Ln items": {
+  "APFS opens read-only through apfs-fuse, which isn't installed. On Arch: yay -S apfs-fuse-git": "APFS opens read-only through apfs-fuse, which isn't installed. On Arch: yay -S apfs-fuse-git",
+  "apfs-fuse refused the container": "apfs-fuse refused the container",
+  "couldn't make the mount folder %1": "couldn't make the mount folder %1",
+  "Free": "Free",
+  "it took too long to answer": "it took too long to answer",
+  "Mounted in read-only mode. APFS can't be written from Linux here.": "Mounted in read-only mode. APFS can't be written from Linux here.",
     "one": "%Ln item",
     "other": "%Ln items"
   },
@@ -399,6 +406,7 @@
     "other": "Replace %Ln files?"
   },
   "Replacing moves the one there now to the trash.": "Replacing moves the one there now to the trash.",
+  "Rest of disk": "Rest of disk",
   "Restore": "Restore",
   "Restore %Ln Items": {
     "one": "Restore %Ln Item",
@@ -474,6 +482,7 @@
   "The drive stopped taking data (%1).": "The drive stopped taking data (%1).",
   "The drive was changed or removed.": "The drive was changed or removed.",
   "The preview closed unexpectedly on %1.": "The preview closed unexpectedly on %1.",
+  "the volume is encrypted (FileVault), and Folio can't ask for its password yet": "the volume is encrypted (FileVault), and Folio can't ask for its password yet",
   "There's nothing in %1 to extract.": "There's nothing in %1 to extract.",
   "There's nothing to redo.": "There's nothing to redo.",
   "There's nothing to undo.": "There's nothing to undo.",
@@ -481,6 +490,7 @@
   "This computer can't make %1 drives.": "This computer can't make %1 drives.",
   "This folder is empty": "This folder is empty",
   "This folder no longer exists.": "This folder no longer exists.",
+  "This partition": "This partition",
   "Trash": "Trash",
   "Try again once the work under way is done.": "Try again once the work under way is done.",
   "Try to force write": "Try to force write",
@@ -527,6 +537,7 @@
   "Unreadable link": "Unreadable link",
   "Untitled Folder": "Untitled Folder",
   "Untitled Folder %1": "Untitled Folder %1",
+  "Used": "Used",
   "User": "User",
   "View": "View",
   "Views": "Views",

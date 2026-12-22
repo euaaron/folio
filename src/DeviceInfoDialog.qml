@@ -11,7 +11,7 @@ FolioDialog {
     property var info: null
 
     title: qsTr("Device Info")
-    cardWidth: 440
+    cardWidth: 480
     visible: false
     onScrimClicked: close()
 
@@ -63,32 +63,106 @@ FolioDialog {
     }
     Repeater {
         model: dialog.info ? dialog.info.partitions : []
-        ColumnLayout {
+        RowLayout {
             Layout.fillWidth: true
-            spacing: 2
-            FolioText {
-                Layout.fillWidth: true
-                text: modelData.name
-                color: theme.foreground
-                font.weight: Font.DemiBold
-                wrapMode: Text.Wrap
-            }
-            FolioText {
-                Layout.fillWidth: true
-                text: {
-                    const parts = []
-                    if (modelData.total >= 0)
-                        parts.push(qsTr("%1 total").arg(Format.size(modelData.total)))
-                    if (modelData.free >= 0)
-                        parts.push(Format.free(modelData.free))
-                    if (modelData.total > 0 && modelData.free >= 0)
-                        parts.push(qsTr("%1% used").arg(Math.round(100 * (modelData.total - modelData.free) / modelData.total)))
-                    if (modelData.note.length > 0)
-                        parts.push(modelData.note)
-                    return parts.join(" · ")
+            spacing: 14
+            // The partition as a donut: used in the accent, free in
+            // magenta; an unmounted partition draws its share of the
+            // whole disk instead, and one with neither number draws
+            // nothing and lets its note speak.
+            Item {
+                id: donut
+                readonly property real fraction: modelData.usedFraction >= 0
+                    ? modelData.usedFraction : modelData.shareFraction
+                readonly property bool share: modelData.usedFraction < 0
+                Layout.preferredWidth: 72
+                Layout.preferredHeight: 72
+                Layout.alignment: Qt.AlignVCenter
+                visible: fraction >= 0
+                Canvas {
+                    anchors.fill: parent
+                    onPaint: {
+                        const ctx = getContext("2d")
+                        const centre = width / 2
+                        const radius = centre - 7
+                        ctx.clearRect(0, 0, width, height)
+                        ctx.lineWidth = 11
+                        ctx.strokeStyle = theme.magenta
+                        ctx.beginPath()
+                        ctx.arc(centre, centre, radius, 0, Math.PI * 2)
+                        ctx.stroke()
+                        if (donut.fraction > 0) {
+                            ctx.strokeStyle = theme.accent
+                            ctx.beginPath()
+                            ctx.arc(centre, centre, radius, -Math.PI / 2,
+                                    -Math.PI / 2 + Math.PI * 2 * donut.fraction)
+                            ctx.stroke()
+                        }
+                    }
+                    Component.onCompleted: requestPaint()
                 }
-                color: theme.secondaryForeground
-                wrapMode: Text.Wrap
+                FolioText {
+                    anchors.centerIn: parent
+                    text: qsTr("%1%").arg(Math.round(donut.fraction * 100))
+                    color: theme.brightForeground
+                    font.weight: Font.DemiBold
+                }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 2
+                FolioText {
+                    Layout.fillWidth: true
+                    text: modelData.name
+                    color: theme.foreground
+                    font.weight: Font.DemiBold
+                    wrapMode: Text.Wrap
+                }
+                FolioText {
+                    Layout.fillWidth: true
+                    text: {
+                        const parts = []
+                        if (modelData.total >= 0)
+                            parts.push(qsTr("%1 total").arg(Format.size(modelData.total)))
+                        if (modelData.free >= 0)
+                            parts.push(Format.free(modelData.free))
+                        if (modelData.usedFraction >= 0)
+                            parts.push(qsTr("%1% used").arg(Math.round(modelData.usedFraction * 100)))
+                        if (modelData.note.length > 0)
+                            parts.push(modelData.note)
+                        return parts.join(" · ")
+                    }
+                    color: theme.secondaryForeground
+                    wrapMode: Text.Wrap
+                }
+                RowLayout {
+                    visible: donut.visible
+                    spacing: 12
+                    RowLayout {
+                        spacing: 5
+                        Rectangle {
+                            width: 10; height: 10; radius: 5
+                            color: theme.accent
+                            Layout.alignment: Qt.AlignVCenter
+                        }
+                        FolioText {
+                            text: donut.share ? qsTr("This partition") : qsTr("Used")
+                            color: theme.secondaryForeground
+                        }
+                    }
+                    RowLayout {
+                        spacing: 5
+                        Rectangle {
+                            width: 10; height: 10; radius: 5
+                            color: theme.magenta
+                            Layout.alignment: Qt.AlignVCenter
+                        }
+                        FolioText {
+                            text: donut.share ? qsTr("Rest of disk") : qsTr("Free")
+                            color: theme.secondaryForeground
+                        }
+                    }
+                }
             }
         }
     }

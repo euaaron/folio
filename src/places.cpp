@@ -12,6 +12,7 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QPointer>
+#include <QProcess>
 #include <QSaveFile>
 #include <QUrl>
 #include <QFileInfo>
@@ -606,7 +607,7 @@ QVariantList Places::physicalDrives(const QList<Mount> &mounts) {
                               {"release", release}, {"free", m.free}, {"identity", m.identity},
                               {"disk", m.disk}, {"filesystem", m.filesystem}, {"volumeKey", m.volumeKey},
                               {"mounts", m.mounts}, {"device", m.device}, {"total", m.total},
-                              {"readOnly", m.readOnly},
+                              {"readOnly", m.readOnly}, {"type", m.type},
                               {"diskName", m.diskName}, {"diskSize", m.diskSize}};
     }
     // Unmounted filesystems follow the mounted ones, deduplicated against
@@ -623,7 +624,7 @@ QVariantList Places::physicalDrives(const QList<Mount> &mounts) {
         drives << QVariantMap{{"name", name}, {"path", QString()}, {"icon", "drive"}, {"release", QString()},
                               {"free", qint64(-1)}, {"identity", m.identity}, {"disk", m.disk},
                               {"volume", m.filesystem}, {"volumeKey", m.volumeKey},
-                              {"device", m.device}, {"total", m.total},
+                              {"device", m.device}, {"total", m.total}, {"type", m.type},
                               {"diskName", m.diskName}, {"diskSize", m.diskSize}};
     }
     return drives;
@@ -789,10 +790,134 @@ QString Places::deviceInfoKind(const QVariantMap &row) {
     return QStringLiteral("physical");
 }
 
-QVariantMap Places::partitionInfo(const QString &name, qint64 total, qint64 free,
-                                  const QString &note) {
-    return {{"name", name}, {"total", total}, {"free", free}, {"note", note}};
+double Places::usedFraction(qint64 total, qint64 free) {
+    if (total <= 0 || free < 0)
+        return -1;
+    return std::clamp(double(total - free) / double(total), 0.0, 1.0);
 }
+
+QVariantMap Places::partitionInfo(const QString &name, qint64 total, qint64 free,
+                                  const QString &note, qint64 diskSize) {
+    // shareFraction is the partition's slice of its whole disk, the
+    // donut an unmounted partition can still draw when its free
+    // space is unknown.
+    const double share = total > 0 && diskSize > 0
+                             ? std::clamp(double(total) / double(diskSize), 0.0, 1.0)
+                             : -1;
+    return {{"name", name}, {"total", total}, {"free", free}, {"note", note},
+            {"usedFraction", usedFraction(total, free)}, {"shareFraction", share}};
+}
+
+int Places::apfsDataVolume(const QString &apfsutilOutput) {
+    int volume = -1;
+    int data = -1;
+    for (const QString &line : apfsutilOutput.split(QLatin1Char('\n'))) {
+        const QString trimmed = line.trimmed();
+        if (trimmed.startsWith(QStringLiteral("Volume "))) {
+            bool ok = false;
+            const int index = trimmed.mid(7).split(QLatin1Char(' ')).first().toInt(&ok);
+            volume = ok ? index : -1;
+        } else if (volume >= 0 && data < 0
+                   && (trimmed == QStringLiteral("Role:               Data")
+                       || trimmed.startsWith(QStringLiteral("Role:"))
+                              && trimmed.endsWith(QStringLiteral("Data"))
+                       || trimmed.startsWith(QStringLiteral("Name:"))
+                              && trimmed.endsWith(QStringLiteral("- Data"))))
+            data = volume;
+    }
+    return data;
+}
+
+QString Places::apfsMountPoint(const QString &user, const QString &label) {
+    QString safe;
+    for (const QChar character : label)
+        safe += character.isLetterOrNumber() || character == QLatin1Char('-')
+                        || character == QLatin1Char('_') || character == QLatin1Char(' ')
+                    ? character
+                    : QLatin1Char('-');
+    safe = safe.trimmed();
+    if (safe.isEmpty())
+        safe = QStringLiteral("APFS");
+    return QStringLiteral("/run/media/") + user + QLatin1Char('/') + safe;
+}
+
+namespace {
+
+// Runs a helper to its end (mounting is already off the UI thread):
+// its exit code, and everything it said.
+QPair<int, QString> runHelper(const QString &program, const QStringList &arguments) {
+    QProcess process;
+    process.setProcessChannelMode(QProcess::MergedChannels);
+    process.start(program, arguments);
+    if (!process.waitForStarted(5000))
+        return {-1, process.errorString()};
+    if (!process.waitForFinished(60000)) {
+        process.kill();
+        return {-1, Places::tr("it took too long to answer")};
+    }
+    return {process.exitCode(), QString::fromUtf8(process.readAll()).trimmed()};
+}
+
+// Mounts an APFS container read-only through apfs-fuse (udisks has
+// no APFS driver): the Data volume when apfsutil can name it, else
+// the first. Returns where to open (the volume's root folder inside
+// the mount, as apfs-fuse lays it out) or why it couldn't.
+QPair<QString, QString> mountApfs(const QString &device, const QString &label) {
+    const QString apfsFuse = QStandardPaths::findExecutable(QStringLiteral("apfs-fuse"));
+    if (apfsFuse.isEmpty())
+        return {{}, Places::tr("APFS opens read-only through apfs-fuse, which isn't installed. On Arch: yay -S apfs-fuse-git")};
+    const QString user = QString::fromUtf8(qgetenv("USER"));
+    const QString point = Places::apfsMountPoint(user, label);
+    if (!QDir().mkpath(point))
+        return {{}, Places::tr("couldn't make the mount folder %1").arg(point)};
+
+    QStringList arguments;
+    if (const QString apfsutil = QStandardPaths::findExecutable(QStringLiteral("apfsutil"));
+        !apfsutil.isEmpty()) {
+        const auto listed = runHelper(apfsutil, {device});
+        if (const int data = Places::apfsDataVolume(listed.second); data >= 0)
+            arguments << QStringLiteral("-v") << QString::number(data);
+    }
+    arguments << device << point;
+
+    auto attempt = runHelper(apfsFuse, arguments);
+    if (attempt.first != 0
+        && (attempt.second.contains(QStringLiteral("ermission"), Qt::CaseInsensitive)
+            || attempt.second.contains(QStringLiteral("could not open"), Qt::CaseInsensitive))) {
+        // The raw device belongs to root and the disk group; polkit
+        // is the way in that doesn't hand over every disk. Mounted
+        // as root, the files are lent back to the user by uid/gid.
+        const QFileInfo home(QDir::homePath());
+        const QString options = QStringLiteral("uid=%1,gid=%2,allow_other")
+                                    .arg(home.ownerId()).arg(home.groupId());
+        QStringList elevated{apfsFuse, QStringLiteral("-o"), options};
+        elevated += arguments;
+        attempt = runHelper(QStringLiteral("pkexec"), elevated);
+    }
+    if (attempt.first != 0) {
+        if (attempt.second.contains(QStringLiteral("ncrypt"), Qt::CaseInsensitive)
+            || attempt.second.contains(QStringLiteral("password"), Qt::CaseInsensitive))
+            return {{}, Places::tr("the volume is encrypted (FileVault), and Folio can't ask for its password yet")};
+        return {{}, attempt.second.isEmpty()
+                        ? Places::tr("apfs-fuse refused the container")
+                        : attempt.second.section(QLatin1Char('\n'), -1)};
+    }
+    const QString root = point + QStringLiteral("/root");
+    return {QFileInfo(root).isDir() ? root : point, {}};
+}
+
+// Lets an apfs-fuse mount go: fusermount as the user who mounted it,
+// or umount through polkit when root mounted it.
+QString unmountApfs(const QString &point) {
+    if (runHelper(QStringLiteral("fusermount3"), {QStringLiteral("-u"), point}).first == 0)
+        return {};
+    const auto attempt = runHelper(QStringLiteral("pkexec"),
+                                   {QStringLiteral("umount"), point});
+    return attempt.first == 0 ? QString()
+                              : attempt.second.section(QLatin1Char('\n'), -1);
+}
+
+} // namespace
 
 QVariantMap Places::deviceAt(const QString &path) const {
     const QString clean = QDir::cleanPath(path);
@@ -1033,12 +1158,13 @@ QVariantMap Places::readDeviceInfo(const QVariantMap &row) {
             if (storage.isValid() && storage.isReady()) {
                 if (total < 0 && storage.bytesTotal() > 0)
                     total = storage.bytesTotal();
-                if (free < 0 && !storage.isReadOnly())
+                if (free < 0 && storage.bytesAvailable() > 0)
                     free = storage.bytesAvailable();
             }
         }
         partitions << partitionInfo(name, total, free,
-                                    mounted ? QString() : tr("Not mounted"));
+                                    mounted ? QString() : tr("Not mounted"),
+                                    row.value("diskSize").toLongLong());
         return {{"name", diskName.isEmpty() ? name : diskName},
                 {"detail", detail},
                 {"diskSize", row.value("diskSize").toLongLong()},
@@ -1570,11 +1696,18 @@ QList<Places::Mount> Places::mountsForDisks(const QList<Disk> &disks, const QLis
                 ++unlabeledCount;
         }
 
-        for (const Disk::Volume &volume : volumes) {
+        for (Disk::Volume volume : volumes) {
             if (volume.hintIgnore || isSystemVolume(volume, systemDevice)) {
                 markHandled(volume.mounts, volume.device);
                 continue;
             }
+            // An APFS container mounts through apfs-fuse, which udisks
+            // knows nothing about: its mount is in the mount table
+            // under the same device, and that is where it lives.
+            if (volume.type == QStringLiteral("apfs") && volume.mounts.isEmpty())
+                for (const Mount &mountedMount : mounted)
+                    if (sameDevice(mountedMount.device, volume.device))
+                        volume.mounts << mountedMount.root;
             if (volume.mounts.isEmpty()) {
                 if (volume.block.isEmpty() || !isBlockDevice(volume.device) || isMountedDevice(volume.device))
                     continue;
@@ -1625,6 +1758,12 @@ QList<Places::Mount> Places::mountsForDisks(const QList<Disk> &disks, const QLis
                     && QFileInfo(root).fileName().compare(volume.uuid, Qt::CaseInsensitive) == 0)
                     label = Disks::name(disk);
                 mount.label = label;
+                if (volume.type == QStringLiteral("apfs")) {
+                    // apfs-fuse is read-only and the mount table calls
+                    // it fuse.*; the row keeps the filesystem's name.
+                    mount.type = volume.type;
+                    mount.readOnly = true;
+                }
                 if (mount.total < 0 && volume.size > 0)
                     mount.total = volume.size;
                 mount.diskName = Disks::name(disk);
@@ -1795,7 +1934,10 @@ void Places::eject(const QString &path, const QString &expectedIdentity) {
             emit failed(ejecting ? tr("Couldn't eject %1: %2").arg(name, error)
                                  : tr("Couldn't unmount %1: %2").arg(name, error));
     });
-    watcher->setFuture(QtConcurrent::run([disks, path, identity, selectedFilesystem, ejecting] {
+    const bool apfs = drive.value("type").toString() == QStringLiteral("apfs");
+    watcher->setFuture(QtConcurrent::run([disks, path, identity, selectedFilesystem, ejecting, apfs] {
+        if (apfs && !ejecting)
+            return unmountApfs(path);
         auto currentDisk = [&](bool forbidSystem) -> std::optional<Disk> {
             const std::optional<Disk> fresh = disks->diskWithId(identity);
             if (!fresh || (forbidSystem && Disks::holdsSystem(*fresh)))
@@ -1993,7 +2135,7 @@ void Places::mount(const QString &volume, const QString &expectedIdentity, const
         }
     });
 
-    watcher->setFuture(QtConcurrent::run([disks, volume, identity, volumeKey]() -> MountResult {
+    watcher->setFuture(QtConcurrent::run([disks, volume, identity, volumeKey, name]() -> MountResult {
         auto findVolume = [&](const Disk &disk) -> std::optional<Disk::Volume> {
             for (const Disk::Volume &v : disk.volumes)
                 if (v.block == volume && (volumeKey.isEmpty() || volumeKeyFor(v) == volumeKey))
@@ -2010,6 +2152,14 @@ void Places::mount(const QString &volume, const QString &expectedIdentity, const
         // Already mounted since the last sidebar refresh: open it directly.
         if (!vol->mounts.isEmpty())
             return {shortestMount(vol->mounts), {}};
+
+        // APFS (a Hackintosh or Mac drive) has no udisks driver:
+        // apfs-fuse opens it read-only, and the banner says so.
+        if (vol->type == QStringLiteral("apfs")) {
+            const auto mounted = mountApfs(vol->device,
+                                           vol->label.isEmpty() ? name : vol->label);
+            return {mounted.first, mounted.second};
+        }
 
         QString mountPoint;
         if (const QString error = disks->mount(volume, &mountPoint); !error.isEmpty()) {

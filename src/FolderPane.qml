@@ -695,11 +695,16 @@ FocusScope {
                 spacing: 12
                 FolioText {
                     Layout.fillWidth: true
-                    text: qsTr("Mounted in read-only mode.")
+                    text: pane.readOnlyDevice.type === "apfs"
+                        ? qsTr("Mounted in read-only mode. APFS can't be written from Linux here.")
+                        : qsTr("Mounted in read-only mode.")
                     color: theme.brightForeground
                     elide: Text.ElideRight
                 }
                 PlainButton {
+                    // No write driver exists for APFS here, so there
+                    // is nothing to force: the button stays away.
+                    visible: pane.readOnlyDevice.type !== "apfs"
                     focusPolicy: Qt.NoFocus
                     implicitHeight: Math.max(Math.round(28 * theme.textScale), Math.ceil(implicitContentHeight) + 8)
                     text: qsTr("Try to force write")

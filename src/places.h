@@ -111,7 +111,18 @@ public:
     // free space (-1 when unknown), and a note when there is one
     // ("Not mounted", or why it couldn't be read).
     static QVariantMap partitionInfo(const QString &name, qint64 total, qint64 free,
-                                     const QString &note = {});
+                                     const QString &note = {}, qint64 diskSize = 0);
+    // The used share of a partition (0..1) for Device Info's donut,
+    // or -1 when total or free is unknown. Clamped: a filesystem may
+    // report more free than its whole size (reserved blocks, quotas).
+    static double usedFraction(qint64 total, qint64 free);
+    // The Data volume's index in an APFS container, as `apfsutil`
+    // lists them ("Volume 4" blocks with Role/Name lines), or -1 when
+    // there is none to pick: the caller mounts volume 0 instead.
+    static int apfsDataVolume(const QString &apfsutilOutput);
+    // Where an APFS container mounts read-only: /run/media/<user>/
+    // <label>, the folder udisks would have used, label made safe.
+    static QString apfsMountPoint(const QString &user, const QString &label);
 
     struct Mount {
         Mount() = default;
