@@ -153,6 +153,10 @@ public:
     Q_INVOKABLE void setExecutable(const QStringList &paths, bool on);
 
     Q_INVOKABLE void trash(const QStringList &paths);
+    // Whether all of them can go to a trash. GVfs mounts (phones,
+    // cameras, network shares) have none: g_file_trash there answers
+    // "Operation not supported", so Delete on them is Delete… instead.
+    Q_INVOKABLE static bool canTrash(const QStringList &paths);
 
     // The trash, per the freedesktop Trash spec: each item in Trash/files
     // has a note in Trash/info saying where it came from.

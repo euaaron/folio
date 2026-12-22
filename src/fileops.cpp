@@ -1,6 +1,7 @@
 #include "fileops.h"
 #include "disks.h"
 #include "foldermodel.h"
+#include "mounter.h"
 #include "notifications.h"
 #include "previewer.h"
 
@@ -1967,6 +1968,21 @@ static QString trashFor(const QString &path) {
 
 bool FileOps::inTrash(const QString &path) {
     return !trashFor(path).isEmpty();
+}
+
+bool FileOps::canTrash(const QStringList &paths) {
+    const QString gvfs = Mounter::root();
+    const auto underGvfs = [&gvfs](const QString &path) {
+        return path == gvfs || path.startsWith(gvfs + QLatin1Char('/'));
+    };
+    for (const QString &path : paths) {
+        // Canonical, so a phone reached through the staging root's
+        // Media/Apps links counts as the GVfs mount it is; the path as
+        // written covers a link whose target is already gone.
+        if (underGvfs(QDir::cleanPath(path)) || underGvfs(QFileInfo(path).canonicalFilePath()))
+            return false;
+    }
+    return true;
 }
 
 QString FileOps::infoFileFor(const QString &trashedPath) {

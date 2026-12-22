@@ -160,7 +160,9 @@ FocusScope {
     Binding { target: backend.folder; property: "filter"; value: chooser ? chooser.patterns : [] }
     function deleteSelected() {
         const paths = pane.selectedPaths()
-        if (pane.inTrash)
+        // A GVfs mount (a phone, a camera) has no trash to move to, so
+        // Delete there is the for-good kind, asking first like Shift+Delete.
+        if (pane.inTrash || !fileOps.canTrash(paths))
             confirmDelete(paths)
         else
             fileOps.trash(paths)

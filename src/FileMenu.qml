@@ -343,10 +343,10 @@ FolioMenu {
     // back, and with Shift held it becomes Delete… (Shift+Delete), which
     // deletes for good after asking. In the trash there's only the second.
     FolioMenuItem {
-        readonly property bool forGood: fileMenu.shifted || fileMenu.trashView
+        readonly property bool forGood: fileMenu.shifted || fileMenu.trashView || !fileOps.canTrash(fileMenu.paths)
         shown: fileMenu.forItem && fileMenu.forFiles
         text: forGood ? qsTr("Delete…") : qsTr("Trash")
-        keys: fileMenu.trashView ? "Delete" : forGood ? "Shift+Delete" : "Delete"
+        keys: fileMenu.trashView || !fileOps.canTrash(fileMenu.paths) ? "Delete" : forGood ? "Shift+Delete" : "Delete"
         onTriggered: forGood ? fileMenu.deleteRequested(fileMenu.paths) : fileOps.trash(fileMenu.paths)
     }
 }

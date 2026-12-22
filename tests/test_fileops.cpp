@@ -1738,6 +1738,25 @@ private slots:
         QVERIFY(!ops.inTrash(data.filePath(".Trash-" + uid + "/files/x")));
     }
 
+    void gvfsMountsHaveNoTrashToMoveTo()
+    {
+        // A phone or camera under GVfs's FUSE root: g_file_trash answers
+        // "Operation not supported" there, so Delete must ask and delete
+        // for good instead. Reached through a link (the staging root's
+        // Media/Apps) it is still the mount it leads to.
+        const QString gvfs = QStringLiteral("/run/user/%1/gvfs").arg(getuid());
+        QVERIFY(!FileOps::canTrash({gvfs + "/mtp:host=phone/Download/a.txt"}));
+        QVERIFY(FileOps::canTrash({QDir::homePath() + "/a.txt"}));
+        QVERIFY(!FileOps::canTrash({QDir::homePath() + "/a.txt", gvfs + "/afc:host=ipad,port=3/VLC/a.mkv"}));
+        QVERIFY(FileOps::canTrash({gvfs + "-old/a.txt"}));
+
+        if (QFileInfo(gvfs).isDir()) {
+            QTemporaryDir dir;
+            QVERIFY(QFile::link(gvfs, dir.filePath("Apps")));
+            QVERIFY(!FileOps::canTrash({dir.filePath("Apps")}));
+        }
+    }
+
     void fileOpsKnowsTheTrashUnderADataHomeAsWritten()
     {
         // ~/.local/share/ is the same folder, and link/../data is where link
