@@ -36,15 +36,15 @@
   "%1 × %2": "%1 × %2",
   "%1: %2": "%1: %2",
   "%Ln items": {
+    "one": "%Ln item",
+    "other": "%Ln items"
+  },
   "APFS opens read-only through apfs-fuse, which isn't installed. On Arch: yay -S apfs-fuse-git": "APFS opens read-only through apfs-fuse, which isn't installed. On Arch: yay -S apfs-fuse-git",
   "apfs-fuse refused the container": "apfs-fuse refused the container",
   "couldn't make the mount folder %1": "couldn't make the mount folder %1",
   "Free": "Free",
   "it took too long to answer": "it took too long to answer",
   "Mounted in read-only mode. APFS can't be written from Linux here.": "Mounted in read-only mode. APFS can't be written from Linux here.",
-    "one": "%Ln item",
-    "other": "%Ln items"
-  },
   "%Ln items will be deleted permanently. This can't be undone.": {
     "one": "%Ln item will be deleted permanently. This can't be undone.",
     "other": "%Ln items will be deleted permanently. This can't be undone."
