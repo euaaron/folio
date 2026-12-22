@@ -66,8 +66,9 @@ FolioDialog {
         RowLayout {
             Layout.fillWidth: true
             spacing: 14
-            // The partition as a donut: used in the accent, free in
-            // magenta; an unmounted partition draws its share of the
+            // The partition as a donut: used in magenta, free in the
+            // accent (free space is the good news, not the alarm); an
+            // unmounted partition draws its share of the
             // whole disk instead, and one with neither number draws
             // nothing and lets its note speak.
             Item {
@@ -87,12 +88,12 @@ FolioDialog {
                         const radius = centre - 7
                         ctx.clearRect(0, 0, width, height)
                         ctx.lineWidth = 11
-                        ctx.strokeStyle = theme.magenta
+                        ctx.strokeStyle = theme.accent
                         ctx.beginPath()
                         ctx.arc(centre, centre, radius, 0, Math.PI * 2)
                         ctx.stroke()
                         if (donut.fraction > 0) {
-                            ctx.strokeStyle = theme.accent
+                            ctx.strokeStyle = theme.magenta
                             ctx.beginPath()
                             ctx.arc(centre, centre, radius, -Math.PI / 2,
                                     -Math.PI / 2 + Math.PI * 2 * donut.fraction)
@@ -142,7 +143,7 @@ FolioDialog {
                         spacing: 5
                         Rectangle {
                             width: 10; height: 10; radius: 5
-                            color: theme.accent
+                            color: theme.magenta
                             Layout.alignment: Qt.AlignVCenter
                         }
                         FolioText {
@@ -154,7 +155,7 @@ FolioDialog {
                         spacing: 5
                         Rectangle {
                             width: 10; height: 10; radius: 5
-                            color: theme.magenta
+                            color: theme.accent
                             Layout.alignment: Qt.AlignVCenter
                         }
                         FolioText {
