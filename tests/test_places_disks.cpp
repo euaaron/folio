@@ -1423,6 +1423,31 @@ private slots:
         QCOMPARE(separate.at(1).toMap().value("icon").toString(), QString("phone"));
     }
 
+    void controlDeviceSerialAndArguments()
+    {
+        // The adb serial rides in the MTP host's last part.
+        QCOMPARE(Places::androidSerial("mtp://SAMSUNG_SAMSUNG_Android_RQCXA08VBFB/"),
+                 QString("RQCXA08VBFB"));
+        QCOMPARE(Places::androidSerial("mtp://Google_Pixel_8_3A281FDJG00123/"),
+                 QString("3A281FDJG00123"));
+        // No serial to take: another scheme, or a host ending in a
+        // word too short or not one word of letters and digits.
+        QVERIFY(Places::androidSerial("afc://00008112-00160986342BC01E:3/").isEmpty());
+        QVERIFY(Places::androidSerial("mtp://SAMSUNG_Android/").isEmpty());
+        QVERIFY(Places::androidSerial("mtp://phone/").isEmpty());
+
+        // Ctrl held as the menu opened is the only difference in
+        // what scrcpy is asked to do.
+        QCOMPARE(Places::scrcpyArguments("RQCXA08VBFB", "SAMSUNG Android", false),
+                 QStringList({"--serial", "RQCXA08VBFB", "--window-title",
+                              "SAMSUNG Android"}));
+        QCOMPARE(Places::scrcpyArguments("RQCXA08VBFB", "SAMSUNG Android", true),
+                 QStringList({"--serial", "RQCXA08VBFB", "--window-title",
+                              "SAMSUNG Android", "--turn-screen-off"}));
+        QCOMPARE(Places::scrcpyArguments("", "", true),
+                 QStringList({"--turn-screen-off"}));
+    }
+
     void placesFilterUDisksVolumesAndNamePartitions()
     {
         const QString at = "/org/freedesktop/UDisks2/block_devices/";

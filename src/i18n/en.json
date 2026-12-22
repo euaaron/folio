@@ -100,6 +100,8 @@
   "Connect": "Connect",
   "Connect as Guest": "Connect as Guest",
   "Connecting to %1…": "Connecting to %1…",
+  "Control Device": "Control Device",
+  "Control Device (screen off)": "Control Device (screen off)",
   "Copied %1, but couldn't remove the original.": "Copied %1, but couldn't remove the original.",
   "Copy": "Copy",
   "Copy %1 to %2": "Copy %1 to %2",
@@ -133,6 +135,7 @@
   "Couldn't clear Recents.": "Couldn't clear Recents.",
   "Couldn't compress: %1": "Couldn't compress: %1",
   "Couldn't connect to %1: %2": "Couldn't connect to %1: %2",
+  "Couldn't control %1: %2": "Couldn't control %1: %2",
   "Couldn't copy %1.": "Couldn't copy %1.",
   "Couldn't copy the link %1.": "Couldn't copy the link %1.",
   "Couldn't create %1.": "Couldn't create %1.",
@@ -202,6 +205,7 @@
   "Duplicating %1: %2 of %3…": "Duplicating %1: %2 of %3…",
   "Duplicating %1…": "Duplicating %1…",
   "Eject": "Eject",
+  "Enable USB debugging on the phone and authorize this computer, then try again.": "Enable USB debugging on the phone and authorize this computer, then try again.",
   "Emptied the trash: %Ln items deleted.": {
     "one": "Emptied the trash: %Ln item deleted.",
     "other": "Emptied the trash: %Ln items deleted."
@@ -263,6 +267,7 @@
   "Go to the parent folder": "Go to the parent folder",
   "Hide": "Hide",
   "Hide Hidden Files": "Hide Hidden Files",
+  "Hold Ctrl while right-clicking to control with the phone's screen off.": "Hold Ctrl while right-clicking to control with the phone's screen off.",
   "Home": "Home",
   "Into a folder / back out": "Into a folder / back out",
   "Keep Both": "Keep Both",
@@ -427,6 +432,8 @@
     "one": "Restoring %Ln item…",
     "other": "Restoring %Ln items…"
   },
+  "scrcpy isn't installed. Install it with: sudo pacman -S scrcpy": "scrcpy isn't installed. Install it with: sudo pacman -S scrcpy",
+  "scrcpy stopped.": "scrcpy stopped.",
   "Save": "Save",
   "Scroll": "Scroll",
   "Search %1": "Search %1",

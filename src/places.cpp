@@ -671,6 +671,34 @@ QString Places::gvfsGlyph(const QString &uri, const QStringList &icons) {
                : QStringLiteral("phone");
 }
 
+QString Places::androidSerial(const QString &uri) {
+    const QUrl url(uri);
+    if (url.scheme() != "mtp")
+        return {};
+    const QString serial = url.host().section(QLatin1Char('_'), -1);
+    // A serial is one word of letters and digits, with a digit in
+    // it; a host ending in anything else (a model name, say) isn't
+    // carrying one.
+    const bool plausible = serial.size() >= 6
+        && std::all_of(serial.begin(), serial.end(),
+                       [](const QChar character) { return character.isLetterOrNumber(); })
+        && std::any_of(serial.begin(), serial.end(),
+                       [](const QChar character) { return character.isDigit(); });
+    return plausible ? serial : QString();
+}
+
+QStringList Places::scrcpyArguments(const QString &serial, const QString &name,
+                                    bool screenOff) {
+    QStringList arguments;
+    if (!serial.isEmpty())
+        arguments << QStringLiteral("--serial") << serial;
+    if (!name.isEmpty())
+        arguments << QStringLiteral("--window-title") << name;
+    if (screenOff)
+        arguments << QStringLiteral("--turn-screen-off");
+    return arguments;
+}
+
 QString Places::afcDeviceName(const QString &name) {
     QString device = name;
     // GVfs names the documents volume for what it holds, in English
@@ -1080,6 +1108,55 @@ void Places::forceWrite(const QVariantMap &row, const QString &returnPath) {
             return {{}, error};
         }
     }));
+}
+
+void Places::controlDevice(const QVariantMap &row, bool screenOff) {
+    const QString name = row.value("name").toString();
+    const QString serial = androidSerial(row.value("uri").toString());
+    const QString scrcpy = QStandardPaths::findExecutable(QStringLiteral("scrcpy"));
+    if (scrcpy.isEmpty()) {
+        emit failed(tr("scrcpy isn't installed. Install it with: sudo pacman -S scrcpy"));
+        return;
+    }
+    // Detached in spirit — Folio doesn't own the phone's window —
+    // but watched for its first seconds: scrcpy dying at once is
+    // almost always USB debugging off or this computer not yet
+    // authorized on the phone, and that must not fail silently.
+    // A scrcpy still running after the grace period is the user's,
+    // and its later exit (closing the window) says nothing.
+    auto *process = new QProcess(this);
+    process->setProgram(scrcpy);
+    process->setArguments(scrcpyArguments(serial, name, screenOff));
+    process->setStandardInputFile(QProcess::nullDevice());
+    auto *watching = new bool(true);
+    connect(process, &QProcess::finished, this,
+            [this, process, watching, name](int exitCode, QProcess::ExitStatus status) {
+                const QString output =
+                    QString::fromUtf8(process->readAllStandardError()).trimmed();
+                if (*watching && (status != QProcess::NormalExit || exitCode != 0)) {
+                    QString reason = output.section(QLatin1Char('\n'), -1).trimmed();
+                    if (reason.isEmpty())
+                        reason = tr("scrcpy stopped.");
+                    if (output.contains(QStringLiteral("unauthorized"), Qt::CaseInsensitive)
+                        || output.contains(QStringLiteral("no devices"), Qt::CaseInsensitive)
+                        || output.contains(QStringLiteral("not found"), Qt::CaseInsensitive))
+                        reason += QLatin1Char(' ')
+                            + tr("Enable USB debugging on the phone and authorize this "
+                                 "computer, then try again.");
+                    emit failed(tr("Couldn't control %1: %2").arg(name, reason));
+                }
+                delete watching;
+                process->deleteLater();
+            });
+    connect(process, &QProcess::errorOccurred, this,
+            [this, process, watching, name](QProcess::ProcessError error) {
+                if (error == QProcess::FailedToStart && *watching) {
+                    *watching = false;
+                    emit failed(tr("Couldn't control %1: %2").arg(name, process->errorString()));
+                }
+            });
+    QTimer::singleShot(5000, process, [watching] { *watching = false; });
+    process->start();
 }
 
 void Places::requestDeviceInfo(const QVariantMap &row) {

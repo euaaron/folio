@@ -172,15 +172,16 @@ Rectangle {
         placeMenuLoader.active = true
         placeMenuLoader.item.show(row, isPinned, near, at, openedWithShift === true)
     }
-    function showDriveMenu(row, near, at) {
+    function showDriveMenu(row, near, at, modifiers) {
         driveMenuLoader.active = true
-        driveMenuLoader.item.show(row, near, at)
+        driveMenuLoader.item.show(row, near, at,
+                                  modifiers !== undefined && !!(modifiers & Qt.ControlModifier))
     }
     function openDriveMenu(event) {
         if (!menuKey(event))
             return false
         if (keyedDrive)
-            showDriveMenu(keyedDrive.modelData, keyedDrive)
+            showDriveMenu(keyedDrive.modelData, keyedDrive, null, event.modifiers)
         else if (keyedPlace)
             showPlaceMenu(keyedPlace.modelData, cursor >= pinnedAt, keyedPlace, null,
                           event.key === Qt.Key_F10 && !!(event.modifiers & Qt.ShiftModifier))
@@ -663,7 +664,9 @@ Rectangle {
                     }
                     TapHandler {
                         acceptedButtons: Qt.RightButton
-                        onTapped: (point) => sidebar.showDriveMenu(driveRow.modelData, null, point.scenePosition)
+                        onTapped: (point) => sidebar.showDriveMenu(driveRow.modelData, null,
+                                                                   point.scenePosition,
+                                                                   point.modifiers)
                     }
                     IconButton {
                         id: eject

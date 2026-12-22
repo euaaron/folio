@@ -89,6 +89,20 @@ public:
     // and answers with `deviceInfoReady`. Nothing is mounted to measure
     // it: an unmounted partition says so instead of its free space.
     Q_INVOKABLE void requestDeviceInfo(const QVariantMap &row);
+    // Controls an Android phone's screen with scrcpy, detached: the
+    // phone keeps its screen on, or turns it off while controlled
+    // (`screenOff`, the menu opened with Ctrl held). scrcpy missing,
+    // or dying at once (USB debugging off, this computer not yet
+    // authorized on the phone), says so through `failed`.
+    Q_INVOKABLE void controlDevice(const QVariantMap &row, bool screenOff);
+    // The adb serial an MTP URI carries as its host's last part
+    // (mtp://SAMSUNG_SAMSUNG_Android_RQCXA08VBFB/ -> RQCXA08VBFB),
+    // or empty when the host doesn't end in one.
+    static QString androidSerial(const QString &uri);
+    // scrcpy's arguments for a phone: its serial when known, its
+    // name as the window title, and the screen off when asked.
+    static QStringList scrcpyArguments(const QString &serial, const QString &name,
+                                       bool screenOff);
     // The read-only physical device `path` sits on (its root or a folder
     // inside it), or empty: the pane's read-only banner asks. Only rows
     // udisks can remount count, so a phone never offers to force write.
