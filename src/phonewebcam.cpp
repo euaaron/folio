@@ -100,16 +100,43 @@ bool setupNeeded(const QStringList &labels, const QMap<QString, QString> &device
         || !missingLabels(labels, devices).isEmpty();
 }
 
-bool selectionSetupNeeded(const QStringList &selectedLabels,
-                          const QStringList &allLabels,
-                          const QMap<QString, QString> &devices) {
-    if (setupNeeded(selectedLabels, devices))
-        return true;
-    const QSet<QString> present(devices.constBegin(), devices.constEnd());
-    for (const QString &label : allLabels)
-        if (!selectedLabels.contains(label) && present.contains(label))
-            return true;
-    return false;
+bool modprobeConfigMatches(const QStringList &labels, const QString &path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    const QString expected = QStringLiteral("options v4l2loopback %1")
+                                 .arg(modprobeOptions(labels));
+    return QString::fromUtf8(file.readAll()).trimmed() == expected;
+}
+
+QStringList deviceHolders(const QSet<QString> &devices, const QString &procRoot) {
+    QStringList holders;
+    const QDir proc(procRoot);
+    for (const QString &entry : proc.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        bool ok = false;
+        const qint64 pid = entry.toLongLong(&ok);
+        if (!ok)
+            continue;
+        const QDir fds(proc.filePath(entry + QStringLiteral("/fd")));
+        for (const QString &fd :
+             fds.entryList(QDir::AllEntries | QDir::System | QDir::NoDotAndDotDot)) {
+            const QString target = QFileInfo(fds.filePath(fd)).symLinkTarget();
+            if (!devices.contains(target))
+                continue;
+            QFile comm(proc.filePath(entry + QStringLiteral("/comm")));
+            const QString name = comm.open(QIODevice::ReadOnly)
+                ? QString::fromUtf8(comm.readAll()).trimmed()
+                : QStringLiteral("?");
+            const QString holder = QStringLiteral("%1 (pid %2) holds %3")
+                                       .arg(name)
+                                       .arg(pid)
+                                       .arg(target);
+            if (!holders.contains(holder))
+                holders << holder;
+        }
+    }
+    holders.sort();
+    return holders;
 }
 
 int defaultCamera(const QList<CameraInfo> &cameras) {
@@ -119,7 +146,15 @@ int defaultCamera(const QList<CameraInfo> &cameras) {
     return cameras.isEmpty() ? -1 : 0;
 }
 
-bool alwaysOn(const Config &config) { return config.cameras.size() == 1; }
+QList<Camera> enabledCameras(const Config &config) {
+    QList<Camera> enabled;
+    for (const Camera &camera : config.cameras)
+        if (camera.enabled)
+            enabled << camera;
+    return enabled;
+}
+
+bool alwaysOn(const Config &config) { return enabledCameras(config).size() == 1; }
 
 QString modprobeOptions(const QStringList &labels) {
     // High video numbers, so a real webcam plugged in later keeps
@@ -197,16 +232,31 @@ int runSetup(const QStringList &labels) {
         || !writeRootFile(QStringLiteral("/etc/modules-load.d/folio-phone-webcam.conf"),
                           "v4l2loopback\n"))
         return fail(QStringLiteral("couldn't write the module config in /etc"));
+    // The devices already carry exactly these labels: the config
+    // above repairs what a reboot would create, and reloading a
+    // working module only risks the "in use" refusal below.
+    if (missingLabels(labels, videoDevices()).isEmpty())
+        return 0;
     // Reload so the new labels/count take effect now, not at boot.
-    // A busy module (an app holding a camera) refuses to unload:
-    // the config is saved, so say so plainly instead of forcing it.
+    // A busy module (something holding a camera) refuses to
+    // unload: the config is saved, so name the holder instead of
+    // forcing it — it can be a leftover process, not an app the
+    // person remembers opening.
     if (runChecked(modprobe, {QStringLiteral("-r"), QStringLiteral("v4l2loopback")},
                    &output)
-        != 0)
+        != 0) {
+        const QMap<QString, QString> existing = videoDevices();
+        const QSet<QString> ours(existing.keyBegin(), existing.keyEnd());
+        const QStringList holders = deviceHolders(ours);
         return fail(QStringLiteral("config saved, but v4l2loopback is in use and "
-                                   "couldn't reload (%1). Close apps using the "
-                                   "phone cameras and turn Use as Webcam on again.")
-                        .arg(output));
+                                   "couldn't reload (%1)%2. Close it and turn "
+                                   "Use as Webcam on again.")
+                        .arg(output,
+                             holders.isEmpty()
+                                 ? QString()
+                                 : QStringLiteral(": ")
+                                       + holders.join(QStringLiteral(", "))));
+    }
     if (runChecked(modprobe, {QStringLiteral("v4l2loopback")}, &output) != 0)
         return fail(QStringLiteral("couldn't load v4l2loopback: %1").arg(output));
     for (int attempt = 0; attempt < 20; ++attempt) {
@@ -243,7 +293,8 @@ QByteArray configJson(const Config &config) {
     QJsonArray cameras;
     for (const Camera &camera : config.cameras)
         cameras << QJsonObject{{"id", camera.id}, {"label", camera.label},
-                               {"facing", camera.facing}};
+                               {"facing", camera.facing},
+                               {"enabled", camera.enabled}};
     const QJsonObject root{{"serial", config.serial},
                            {"name", config.name},
                            {"cameras", cameras}};
@@ -262,9 +313,13 @@ bool parseConfig(const QByteArray &json, Config *config) {
         const QJsonObject camera = value.toObject();
         if (!camera.value("id").toString().isEmpty()
             && !camera.value("label").toString().isEmpty())
+            // Configs from before the selection was config-only
+            // stored just the enabled cameras, with no flag: those
+            // read as enabled, which is what they were.
             parsed.cameras << Camera{camera.value("id").toString(),
                                      camera.value("label").toString(),
-                                     camera.value("facing").toString()};
+                                     camera.value("facing").toString(),
+                                     camera.value("enabled").toBool(true)};
     }
     if (parsed.serial.isEmpty() || parsed.cameras.isEmpty())
         return false;
@@ -447,7 +502,9 @@ private:
             || [&] {
                    for (int i = 0; i < config.cameras.size(); ++i)
                        if (config.cameras.at(i).id != m_config.cameras.at(i).id
-                           || config.cameras.at(i).label != m_config.cameras.at(i).label)
+                           || config.cameras.at(i).label != m_config.cameras.at(i).label
+                           || config.cameras.at(i).enabled
+                               != m_config.cameras.at(i).enabled)
                            return true;
                    return false;
                }()) {
@@ -455,12 +512,13 @@ private:
             m_config = config;
             m_switch = Switch({});
             m_missingReported.clear();
+            const QList<Camera> enabled = enabledCameras(config);
             log(alwaysOn(config)
                     ? QStringLiteral("offering %1's %2, always on")
-                          .arg(m_config.name, config.cameras.first().label)
+                          .arg(m_config.name, enabled.first().label)
                     : QStringLiteral("offering %1's %2 cameras, on demand")
                           .arg(m_config.name)
-                          .arg(m_config.cameras.size()));
+                          .arg(enabled.size()));
         }
         m_configModified = QFileInfo(m_configFile).lastModified();
         return true;
@@ -474,7 +532,7 @@ private:
             byLabel.insert(device.value(), device.key());
         QMap<QString, QString> present;
         QStringList labels;
-        for (const Camera &camera : m_config.cameras) {
+        for (const Camera &camera : enabledCameras(m_config)) {
             labels << camera.label;
             if (byLabel.contains(camera.label))
                 present.insert(camera.label, byLabel.value(camera.label));
@@ -513,7 +571,7 @@ private:
             // The one enabled camera streams until the service
             // stops, so its format is already set when an app opens
             // it. No consumer scan either: nobody's pick matters.
-            desired = present.value(m_config.cameras.first().label);
+            desired = present.value(enabledCameras(m_config).first().label);
         } else {
             QSet<qint64> exclude{QCoreApplication::applicationPid()};
             if (m_producer)

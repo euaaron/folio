@@ -1530,7 +1530,7 @@ void Places::toggleWebcam(const QVariantMap &row) {
             && previousConfig.serial == hardwareSerial) {
             for (const PhoneWebcam::Camera &camera : previousConfig.cameras) {
                 const int index = labels.indexOf(camera.label);
-                if (index >= 0)
+                if (index >= 0 && camera.enabled)
                     result.checked << index;
             }
         }
@@ -1558,21 +1558,20 @@ void Places::confirmWebcamSetup(const QVariantList &selected) {
         return;
     }
     const QStringList allLabels = m_pendingWebcamLabels;
-    QList<PhoneWebcam::Camera> enabled;
-    QStringList labels;
-    for (const QVariant &index : selected) {
-        const int camera = index.toInt();
-        if (camera >= 0 && camera < config.cameras.size()
-            && !labels.contains(config.cameras.at(camera).label)) {
-            enabled << config.cameras.at(camera);
-            labels << config.cameras.at(camera).label;
-        }
+    // The selection is config only: every camera keeps its
+    // loopback device, enabled or not, so changing the selection
+    // never reloads the module or asks for admin again. Setup
+    // below is for the phone's whole camera set, first use or a
+    // different phone.
+    int enabledCount = 0;
+    for (int i = 0; i < config.cameras.size(); ++i) {
+        config.cameras[i].enabled = selected.contains(QVariant(i));
+        enabledCount += config.cameras.at(i).enabled;
     }
-    if (enabled.isEmpty()) {
+    if (enabledCount == 0) {
         emit webcamSetupFinished(false, tr("Enable at least one camera."));
         return;
     }
-    config.cameras = enabled;
     const QByteArray configJson = PhoneWebcam::configJson(config);
     cancelWebcamSetup();
     auto *watcher = new QFutureWatcher<QString>(this);
@@ -1582,22 +1581,30 @@ void Places::confirmWebcamSetup(const QVariantList &selected) {
         emit webcamChanged();
         emit webcamSetupFinished(error.isEmpty(), error);
     });
-    watcher->setFuture(QtConcurrent::run([configJson, labels, allLabels]() -> QString {
-        // The enabled cameras' devices already match exactly:
-        // nothing to create, no admin prompt.
-        if (!PhoneWebcam::selectionSetupNeeded(labels, allLabels,
-                                               PhoneWebcam::videoDevices()))
+    watcher->setFuture(QtConcurrent::run([configJson, allLabels]() -> QString {
+        // Remember the selection even if setup fails, so the
+        // dialog reopens as the person left it.
+        writeFile(PhoneWebcam::configPath(), configJson);
+        // Every camera's device exists and the saved module config
+        // recreates them at boot: nothing to create, no admin
+        // prompt — whatever the selection is.
+        if (!PhoneWebcam::setupNeeded(allLabels, PhoneWebcam::videoDevices())
+            && PhoneWebcam::modprobeConfigMatches(allLabels))
             return enableWebcamService(configJson);
+        // A reload may follow, and our own producer holding a
+        // device is the one holder Folio can clear itself.
+        runSystemctl({QStringLiteral("disable"), QStringLiteral("--now"),
+                      PhoneWebcam::serviceName()});
         const QString pkexec = QStandardPaths::findExecutable(QStringLiteral("pkexec"));
         if (pkexec.isEmpty())
             return Places::tr("pkexec isn't installed, so Folio can't set up the "
                               "virtual webcam devices. Set them up once with:\n%1")
-                .arg(PhoneWebcam::setupCommands(labels));
+                .arg(PhoneWebcam::setupCommands(allLabels));
         QProcess process;
         process.setProcessChannelMode(QProcess::MergedChannels);
         process.start(pkexec, QStringList{QCoreApplication::applicationFilePath(),
                                           QStringLiteral("phone-webcam-setup")}
-                                  + labels);
+                                  + allLabels);
         if (!process.waitForFinished(120000)) {
             process.kill();
             return Places::tr("Setting up the virtual webcam devices timed out.");

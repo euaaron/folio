@@ -1596,23 +1596,59 @@ private slots:
         QCOMPARE(PhoneWebcam::consumerDevices(proc.path(), ours, {100, 101}),
                  QSet<QString>({"/dev/video11", "/dev/video12"}));
 
-        // Selection: one front camera by default, setup only when
-        // the devices don't match the enabled set exactly — an
-        // unselected camera still on offer counts as a mismatch,
-        // so apps never list a camera nothing feeds.
+        // Selection: one front camera by default. Every camera
+        // gets a device once, so the selection is config only —
+        // shrinking it needs no setup, no reload, no admin prompt.
         QCOMPARE(PhoneWebcam::defaultCamera(infos), 1);
         QCOMPARE(PhoneWebcam::defaultCamera({{"0", "back"}}), 0);
         QCOMPARE(PhoneWebcam::defaultCamera({}), -1);
-        QVERIFY(!PhoneWebcam::selectionSetupNeeded(labels, labels, matching));
-        QVERIFY(PhoneWebcam::selectionSetupNeeded({"SM S928B Front"}, labels, matching));
-        QVERIFY(!PhoneWebcam::selectionSetupNeeded(
-            {"SM S928B Front"}, labels, {{"/dev/video10", "SM S928B Front"}}));
-        QVERIFY(PhoneWebcam::selectionSetupNeeded({"SM S928B Front"}, labels, {}));
-        // One enabled camera is always on; several rotate.
+        QVERIFY(!PhoneWebcam::setupNeeded(labels, matching));
+        // One enabled camera is always on; several rotate. The
+        // disabled ones stay in the config (and in app lists).
         PhoneWebcam::Config single = config;
-        single.cameras = {config.cameras.at(1)};
+        for (auto &camera : single.cameras)
+            camera.enabled = camera.label == "SM S928B Front";
+        QCOMPARE(PhoneWebcam::enabledCameras(single).size(), 1);
         QVERIFY(PhoneWebcam::alwaysOn(single));
         QVERIFY(!PhoneWebcam::alwaysOn(config));
+        QVERIFY(PhoneWebcam::parseConfig(PhoneWebcam::configJson(single), &parsed));
+        QCOMPARE(parsed.cameras.size(), 4);
+        QCOMPARE(PhoneWebcam::enabledCameras(parsed).first().label,
+                 QString("SM S928B Front"));
+        // A config from before the flag stored just the enabled
+        // cameras; those read as enabled.
+        QVERIFY(PhoneWebcam::parseConfig(
+            R"({"serial":"RQCXA08VBFB","name":"SM S928B","cameras":[{"id":"1","label":"SM S928B Front","facing":"front"}]})",
+            &parsed));
+        QVERIFY(parsed.cameras.first().enabled);
+
+        // The saved module config must recreate every camera's
+        // device at boot; a shrunk one (an earlier selection-based
+        // setup) doesn't match, even while the devices are right.
+        QTemporaryDir etc;
+        QVERIFY(etc.isValid());
+        const QString confPath = etc.filePath("folio-phone-webcam.conf");
+        QFile conf(confPath);
+        QVERIFY(conf.open(QIODevice::WriteOnly));
+        conf.write("options v4l2loopback devices=1 video_nr=10 "
+                   "card_label=\"SM S928B Front\" exclusive_caps=0\n");
+        conf.close();
+        QVERIFY(!PhoneWebcam::modprobeConfigMatches(labels, confPath));
+        QVERIFY(conf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        conf.write(QString("options v4l2loopback %1\n")
+                       .arg(PhoneWebcam::modprobeOptions(labels))
+                       .toUtf8());
+        conf.close();
+        QVERIFY(PhoneWebcam::modprobeConfigMatches(labels, confPath));
+        QVERIFY(!PhoneWebcam::modprobeConfigMatches(labels, etc.filePath("nope")));
+
+        // A reload refused as "in use" names the holder: whoever
+        // holds a device in /proc, producer included.
+        QCOMPARE(PhoneWebcam::deviceHolders(ours, proc.path()),
+                 QStringList({"folio (pid 100) holds /dev/video10",
+                              "obs (pid 102) holds /dev/video11",
+                              "pipewire (pid 103) holds /dev/video12",
+                              "scrcpy (pid 101) holds /dev/video10"}));
 
         // The switch (several cameras): starts the first update a
         // device is held, the newest pick wins, three idle seconds

@@ -28,11 +28,17 @@ struct CameraInfo {
 };
 
 // One camera in the service config: the scrcpy camera id and the
-// loopback card label its stream feeds, which is the name apps show.
+// loopback card label its stream feeds, which is the name apps
+// show. Every camera of the phone is in the config and gets a
+// loopback device once; `enabled` is the person's selection, and
+// changing it is config only — no module reload, no admin prompt.
+// A disabled camera still appears in app lists (the device
+// exists), it just never streams.
 struct Camera {
     QString id;
     QString label;
     QString facing;
+    bool enabled = true;
 };
 
 // Most phones report a handful of cameras; more than this is a
@@ -78,18 +84,29 @@ bool validLabel(const QString &label);
 // regenerates them. Nothing assumes a particular phone.
 bool setupNeeded(const QStringList &labels, const QMap<QString, QString> &devices);
 
-// Whether the loopbacks must be (re)created for a camera selection:
-// a selected label missing, or an unselected one of this phone's
-// labels still on offer — apps would list a camera the service
-// never feeds. Only the enabled cameras get devices.
-bool selectionSetupNeeded(const QStringList &selectedLabels,
-                          const QStringList &allLabels,
-                          const QMap<QString, QString> &devices);
+// Whether the saved module config already creates exactly these
+// labels, so the devices come back the same after a reboot. The
+// devices can be right while the file is wrong — an earlier setup
+// that saved a shrunk selection, say — and then setup still runs,
+// but only to repair the file, without reloading the module.
+bool modprobeConfigMatches(const QStringList &labels,
+                           const QString &path = QStringLiteral(
+                               "/etc/modprobe.d/folio-phone-webcam.conf"));
+
+// Who holds these devices open, as "ffmpeg (pid 123) holds
+// /dev/video12", from /proc's fd links. A module reload refused
+// as "in use" names its holder instead of blaming apps in
+// general — the holder can be a leftover test process.
+QStringList deviceHolders(const QSet<QString> &devices,
+                          const QString &procRoot = QStringLiteral("/proc"));
 
 // The camera enabled by default in the setup dialog: the first
 // front one (a webcam faces the person), else the first camera.
 // -1 when the phone has none.
 int defaultCamera(const QList<CameraInfo> &cameras);
+
+// The enabled cameras, in config order.
+QList<Camera> enabledCameras(const Config &config);
 
 // One enabled camera streams until the service stops; several
 // rotate by which one an app holds open.
