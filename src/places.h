@@ -3,7 +3,9 @@
 #include <QFutureWatcher>
 #include <QHash>
 #include <QList>
+#include <QMap>
 #include <QObject>
+#include <QProcess>
 #include <QPair>
 #include <QSet>
 #include <QSize>
@@ -92,10 +94,47 @@ public:
     Q_INVOKABLE void requestDeviceInfo(const QVariantMap &row);
     // Controls an Android phone's screen with scrcpy, detached: the
     // phone keeps its screen on, or turns it off while controlled
-    // (`screenOff`, the menu opened with Ctrl held). scrcpy missing,
+    // (`screenOff`, the menu's Screen off entry). scrcpy missing,
     // or dying at once (USB debugging off, this computer not yet
     // authorized on the phone), says so through `failed`.
     Q_INVOKABLE void controlDevice(const QVariantMap &row, bool screenOff);
+    // Asks scrcpy which cameras the phone has (`--list-cameras`),
+    // off the UI thread, and answers with `camerasReady` (the cached
+    // list first, when there is one, so the submenu opens filled).
+    Q_INVOKABLE void requestCameras(const QVariantMap &row);
+    // Streams one of the phone's cameras into a v4l2loopback device
+    // other apps see as a webcam (scrcpy's camera source), with a
+    // preview window whose closing stops it, as does stopWebcam.
+    // Video only for now. No loopback device, scrcpy missing, or
+    // scrcpy dying at once says so through `failed`, with the
+    // commands that set the loopback up when that's what's missing.
+    Q_INVOKABLE void startWebcam(const QVariantMap &row, const QString &cameraId);
+    Q_INVOKABLE void stopWebcam(const QVariantMap &row);
+    Q_INVOKABLE bool webcamRunning(const QVariantMap &row) const;
+    // One camera as `scrcpy --list-cameras` reports it: its id, which
+    // way it faces, its largest size, and the frame rates it offers.
+    // scrcpy doesn't name lenses, so neither does Folio.
+    struct PhoneCamera {
+        QString id;
+        QString facing;
+        QSize size;
+        QList<int> fps;
+    };
+    static QList<PhoneCamera> parseListCameras(const QString &output);
+    // Their submenu rows ({id, label}): "Back · 4080×3060", told
+    // apart by camera id when facing and size alone collide.
+    static QVariantList cameraRows(const QList<PhoneCamera> &cameras);
+    // scrcpy's arguments to stream a camera to the loopback sink:
+    // 16:9 up to 1920 wide at 30 fps, a preview window titled for
+    // the phone. `--camera-ar`/`--max-size` rather than an explicit
+    // size, so a phone without 1920x1080 still streams its closest.
+    static QStringList webcamArguments(const QString &serial, const QString &name,
+                                       const QString &cameraId, const QString &sink);
+    // The v4l2loopback device to stream into, from /dev/videoN paths
+    // and their card names: the first loopback not already in use,
+    // never a real webcam. Empty when there is none.
+    static QString v4l2Sink(const QMap<QString, QString> &devices,
+                            const QSet<QString> &inUse);
     // Pairs wireless debugging with the 6-digit code the phone shows
     // (Depuração por Wi-Fi > Parear com código), then connects, so
     // the WiFi row, auto-mount and wireless Control Device follow.
@@ -293,6 +332,11 @@ signals:
     // A requestDeviceInfo answer: {name, detail, partitions}.
     void deviceInfoReady(const QVariantMap &info);
     void pairingFinished(bool ok, const QString &message);
+    // A requestCameras answer: the phone's serial and its camera
+    // rows ({id, label}), empty when scrcpy found none.
+    void camerasReady(const QString &serial, const QVariantList &cameras);
+    // A webcam started or stopped; menus re-ask webcamRunning.
+    void webcamChanged();
     // A forceWrite remount landed at `root`; panes that left for it may
     // come back to `returnPath` (the same folder, writable or not).
     void remounted(const QString &root, const QString &returnPath);
@@ -313,6 +357,9 @@ private:
     // trigger: a phone on the same network shows up within one
     // poll, no Bluetooth pairing needed for Folio to notice it.
     QVariantList readAdbWirelessDevices(const QSet<QString> &usbSerials);
+    // The adb serial a Devices row carries: a wireless row's ip:port
+    // endpoint, else the serial in an MTP row's URI.
+    static QString rowSerial(const QVariantMap &row);
     void mountAdbWireless(const QString &identity);
     void ejectAdbWireless(const QVariantMap &drive);
     void mountGvfs(const QString &uri);
@@ -399,6 +446,12 @@ private:
     QHash<QString, QString> m_adbSerials;
     // Pairing endpoint currently advertised, for the USB row's menu.
     QString m_adbPairingEndpoint;
+    // Camera rows by phone serial, from the last --list-cameras.
+    QHash<QString, QVariantList> m_cameras;
+    // Webcam streams running, by phone serial, and the loopback
+    // sink each one holds.
+    QHash<QString, QProcess *> m_webcams;
+    QHash<QString, QString> m_webcamSinks;
     // GVolumeMonitor, kept opaque so this header needs no GIO.
     void *m_volumeMonitor = nullptr;
 };

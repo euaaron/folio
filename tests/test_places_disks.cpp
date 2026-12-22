@@ -1468,6 +1468,62 @@ private slots:
         QVERIFY(!Places::scrcpyWindowSize(QSize(), QSize(1920, 1080)).isValid());
     }
 
+    void webcamCamerasAndArguments()
+    {
+        // As scrcpy 5.0.1 lists an S24 Ultra: two backs, two fronts,
+        // no lens names to tell them apart beyond size.
+        const QString listing =
+            "[server] INFO: List of cameras:\n"
+            "    --camera-id=0    (back, 4080x3060, fps={15, 24, 30, 60}, zoom-range=[0,6, 10])\n"
+            "    --camera-id=1    (front, 4000x3000, fps={15, 24, 30, 60}, zoom-range=[1, 8])\n"
+            "    --camera-id=2    (back, 4000x3000, fps={15, 24, 30, 60}, zoom-range=[1, 8])\n"
+            "    --camera-id=3    (front, 3392x2544, fps={15, 24, 30, 60}, zoom-range=[1, 8])\n";
+        const auto cameras = Places::parseListCameras(listing);
+        QCOMPARE(cameras.size(), 4);
+        QCOMPARE(cameras.at(0).id, QString("0"));
+        QCOMPARE(cameras.at(0).facing, QString("back"));
+        QCOMPARE(cameras.at(0).size, QSize(4080, 3060));
+        QCOMPARE(cameras.at(0).fps, QList<int>({15, 24, 30, 60}));
+        const QVariantList rows = Places::cameraRows(cameras);
+        QCOMPARE(rows.at(0).toMap().value("label").toString(),
+                 QString("Back · 4080×3060"));
+        QCOMPARE(rows.at(1).toMap().value("label").toString(),
+                 QString("Front · 4000×3000"));
+        QCOMPARE(rows.at(2).toMap().value("label").toString(),
+                 QString("Back · 4000×3000"));
+        QCOMPARE(rows.at(3).toMap().value("id").toString(), QString("3"));
+        QVERIFY(Places::parseListCameras("no cameras here").isEmpty());
+        // Twin cameras at the same size get their ids in the label.
+        const QVariantList twins = Places::cameraRows(
+            Places::parseListCameras("    --camera-id=2    (back, 4000x3000, fps={30})\n"
+                                     "    --camera-id=5    (back, 4000x3000, fps={30})\n"));
+        QCOMPARE(twins.at(0).toMap().value("label").toString(),
+                 QString("Back · 4000×3000 (camera 2)"));
+        QCOMPARE(twins.at(1).toMap().value("label").toString(),
+                 QString("Back · 4000×3000 (camera 5)"));
+
+        QCOMPARE(Places::webcamArguments("192.168.100.64:46359", "SM S928B (WiFi)",
+                                         "1", "/dev/video2"),
+                 QStringList({"--serial", "192.168.100.64:46359",
+                              "--video-source=camera", "--camera-id=1",
+                              "--camera-ar=16:9", "--max-size=1920",
+                              "--camera-fps=30", "--v4l2-sink=/dev/video2",
+                              "--window-title", "SM S928B (WiFi) Webcam",
+                              "--window-width", "960", "--window-height", "540"}));
+
+        // The sink is a loopback device, never a real webcam, and
+        // never one another stream already holds.
+        const QMap<QString, QString> devices{
+            {"/dev/video0", "HD Webcam C920"},
+            {"/dev/video1", "Dummy video device (0x0000)"},
+            {"/dev/video2", "Phone Webcam (loopback)"},
+        };
+        QCOMPARE(Places::v4l2Sink(devices, {}), QString("/dev/video1"));
+        QCOMPARE(Places::v4l2Sink(devices, {"/dev/video1"}), QString("/dev/video2"));
+        QVERIFY(Places::v4l2Sink(devices, {"/dev/video1", "/dev/video2"}).isEmpty());
+        QVERIFY(Places::v4l2Sink({{"/dev/video0", "HD Webcam C920"}}, {}).isEmpty());
+    }
+
     void adbWirelessDiscoveryAndRows()
     {
         const QString devices =
@@ -4160,7 +4216,7 @@ private slots:
         QVERIFY(root->property("driveAtCalls").toStringList().isEmpty());
 
         const int menuCount = driveMenu->property("count").toInt();
-        QCOMPARE(menuCount, 7);
+        QCOMPARE(menuCount, 9);
         auto menuItem = [&](int index) -> QQuickItem * {
             QQuickItem *item = nullptr;
             QMetaObject::invokeMethod(driveMenu, "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, index));
@@ -4169,17 +4225,25 @@ private slots:
         QQuickItem *mountItem = menuItem(0);
         QQuickItem *releaseItem = menuItem(1);
         QQuickItem *controlItem = menuItem(2);
-        QQuickItem *pairItem = menuItem(3);
-        QQuickItem *infoItem = menuItem(4);
-        QQuickItem *sepItem = menuItem(5);
-        QQuickItem *formatItem = menuItem(6);
-        QVERIFY(mountItem && releaseItem && controlItem && pairItem && infoItem && sepItem && formatItem);
+        QQuickItem *webcamItem = menuItem(3);
+        QQuickItem *stopWebcamItem = menuItem(4);
+        QQuickItem *pairItem = menuItem(5);
+        QQuickItem *infoItem = menuItem(6);
+        QQuickItem *sepItem = menuItem(7);
+        QQuickItem *formatItem = menuItem(8);
+        QVERIFY(mountItem && releaseItem && controlItem && webcamItem && stopWebcamItem
+                && pairItem && infoItem && sepItem && formatItem);
         QCOMPARE(mountItem->property("text").toString(), QString("Mount"));
         QCOMPARE(mountItem->property("shown").toBool(), true);
         QCOMPARE(releaseItem->property("shown").toBool(), false);
-        // Control Device is an Android phone's entry, not a drive's.
+        // Control Device and Use as Webcam are an Android phone's
+        // submenus, not a drive's.
         QCOMPARE(controlItem->property("text").toString(), QString("Control Device"));
         QCOMPARE(controlItem->property("shown").toBool(), false);
+        QCOMPARE(webcamItem->property("text").toString(), QString("Use as Webcam"));
+        QCOMPARE(webcamItem->property("shown").toBool(), false);
+        QCOMPARE(stopWebcamItem->property("text").toString(), QString("Stop Webcam"));
+        QCOMPARE(stopWebcamItem->property("shown").toBool(), false);
         QCOMPARE(pairItem->property("text").toString(), QString("Pair for WiFi…"));
         QCOMPARE(pairItem->property("shown").toBool(), false);
         QCOMPARE(infoItem->property("text").toString(), QString("Device Info…"));
