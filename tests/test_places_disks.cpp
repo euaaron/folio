@@ -17,6 +17,7 @@
 #include <thread>
 
 #include "mounter.h"
+#include "phonewebcam.h"
 
 // GIO's headers use `signals` as a struct member, which Qt defines as a
 // keyword.
@@ -1468,7 +1469,7 @@ private slots:
         QVERIFY(!Places::scrcpyWindowSize(QSize(), QSize(1920, 1080)).isValid());
     }
 
-    void webcamCamerasAndArguments()
+    void phoneWebcamService()
     {
         // As scrcpy 5.0.1 lists an S24 Ultra: two backs, two fronts,
         // no lens names to tell them apart beyond size.
@@ -1483,45 +1484,100 @@ private slots:
         QCOMPARE(cameras.at(0).id, QString("0"));
         QCOMPARE(cameras.at(0).facing, QString("back"));
         QCOMPARE(cameras.at(0).size, QSize(4080, 3060));
-        QCOMPARE(cameras.at(0).fps, QList<int>({15, 24, 30, 60}));
-        const QVariantList rows = Places::cameraRows(cameras);
-        QCOMPARE(rows.at(0).toMap().value("label").toString(),
-                 QString("Back · 4080×3060"));
-        QCOMPARE(rows.at(1).toMap().value("label").toString(),
-                 QString("Front · 4000×3000"));
-        QCOMPARE(rows.at(2).toMap().value("label").toString(),
-                 QString("Back · 4000×3000"));
-        QCOMPARE(rows.at(3).toMap().value("id").toString(), QString("3"));
         QVERIFY(Places::parseListCameras("no cameras here").isEmpty());
-        // Twin cameras at the same size get their ids in the label.
-        const QVariantList twins = Places::cameraRows(
-            Places::parseListCameras("    --camera-id=2    (back, 4000x3000, fps={30})\n"
-                                     "    --camera-id=5    (back, 4000x3000, fps={30})\n"));
-        QCOMPARE(twins.at(0).toMap().value("label").toString(),
-                 QString("Back · 4000×3000 (camera 2)"));
-        QCOMPARE(twins.at(1).toMap().value("label").toString(),
-                 QString("Back · 4000×3000 (camera 5)"));
 
-        QCOMPARE(Places::webcamArguments("192.168.100.64:46359", "SM S928B (WiFi)",
-                                         "1", "/dev/video2"),
-                 QStringList({"--serial", "192.168.100.64:46359",
+        // Their loopback labels: the phone's model and facing, a
+        // repeated facing numbered, so apps list four webcams.
+        QList<PhoneWebcam::CameraInfo> infos;
+        for (const auto &camera : cameras)
+            infos << PhoneWebcam::CameraInfo{camera.id, camera.facing};
+        const QStringList labels = PhoneWebcam::labelsFor("SM S928B", infos);
+        QCOMPARE(labels, QStringList({"SM S928B Back", "SM S928B Front",
+                                      "SM S928B Back 2", "SM S928B Front 2"}));
+        // The MTP name names no phone; "Phone" does, stably.
+        QCOMPARE(PhoneWebcam::labelsFor("SAMSUNG Android", infos).first(),
+                 QString("Phone Back"));
+
+        // Missing loopbacks are the ones no card carries, and the
+        // setup commands create exactly the labels, high numbers,
+        // listed before anything streams (exclusive_caps=0).
+        const QMap<QString, QString> devices{{"/dev/video0", "HD Webcam C920"},
+                                             {"/dev/video10", "SM S928B Back"}};
+        QCOMPARE(PhoneWebcam::missingLabels(labels, devices),
+                 QStringList({"SM S928B Front", "SM S928B Back 2", "SM S928B Front 2"}));
+        const QString setup = PhoneWebcam::setupCommands(labels);
+        QVERIFY(setup.contains("devices=4 video_nr=10,11,12,13"));
+        QVERIFY(setup.contains("card_label=\"SM S928B Back\",\"SM S928B Front\""));
+        QVERIFY(setup.contains("exclusive_caps=0"));
+        QVERIFY(setup.contains("/etc/modprobe.d/folio-phone-webcam.conf"));
+        QVERIFY(setup.contains("/etc/modules-load.d/folio-phone-webcam.conf"));
+
+        // Config round-trips; the unit runs this binary's daemon.
+        PhoneWebcam::Config config;
+        config.serial = "RQCXA08VBFB";
+        config.name = "SM S928B";
+        for (int i = 0; i < cameras.size(); ++i)
+            config.cameras << PhoneWebcam::Camera{cameras.at(i).id, labels.at(i)};
+        PhoneWebcam::Config parsed;
+        QVERIFY(PhoneWebcam::parseConfig(PhoneWebcam::configJson(config), &parsed));
+        QCOMPARE(parsed.serial, config.serial);
+        QCOMPARE(parsed.cameras.size(), 4);
+        QCOMPARE(parsed.cameras.at(1).label, QString("SM S928B Front"));
+        QVERIFY(!PhoneWebcam::parseConfig("{}", &parsed));
+        QVERIFY(PhoneWebcam::unitContents("/usr/local/bin/folio")
+                    .contains("ExecStart=/usr/local/bin/folio phone-webcam"));
+
+        // The stream itself: windowless, into the picked camera's
+        // own loopback device.
+        QCOMPARE(PhoneWebcam::scrcpyArguments("RQCXA08VBFB", "1", "/dev/video11"),
+                 QStringList({"--serial", "RQCXA08VBFB", "--no-window", "--no-audio",
                               "--video-source=camera", "--camera-id=1",
                               "--camera-ar=16:9", "--max-size=1920",
-                              "--camera-fps=30", "--v4l2-sink=/dev/video2",
-                              "--window-title", "SM S928B (WiFi) Webcam",
-                              "--window-width", "960", "--window-height", "540"}));
+                              "--camera-fps=30", "--v4l2-sink=/dev/video11"}));
 
-        // The sink is a loopback device, never a real webcam, and
-        // never one another stream already holds.
-        const QMap<QString, QString> devices{
-            {"/dev/video0", "HD Webcam C920"},
-            {"/dev/video1", "Dummy video device (0x0000)"},
-            {"/dev/video2", "Phone Webcam (loopback)"},
+        // Consumers are whoever holds a device open in /proc, minus
+        // the service, its producer, and any other scrcpy.
+        QTemporaryDir proc;
+        QVERIFY(proc.isValid());
+        auto fakeProcess = [&](const QString &pid, const QString &comm,
+                               const QStringList &targets) {
+            QDir().mkpath(proc.filePath(pid + "/fd"));
+            QFile commFile(proc.filePath(pid + "/comm"));
+            QVERIFY(commFile.open(QIODevice::WriteOnly));
+            commFile.write(comm.toUtf8());
+            commFile.close();
+            for (int i = 0; i < targets.size(); ++i)
+                QVERIFY(QFile::link(targets.at(i),
+                                    proc.filePath(pid + "/fd/" + QString::number(i))));
         };
-        QCOMPARE(Places::v4l2Sink(devices, {}), QString("/dev/video1"));
-        QCOMPARE(Places::v4l2Sink(devices, {"/dev/video1"}), QString("/dev/video2"));
-        QVERIFY(Places::v4l2Sink(devices, {"/dev/video1", "/dev/video2"}).isEmpty());
-        QVERIFY(Places::v4l2Sink({{"/dev/video0", "HD Webcam C920"}}, {}).isEmpty());
+        fakeProcess("100", "folio", {"/dev/video10"});   // the service itself
+        fakeProcess("101", "scrcpy", {"/dev/video10"});  // the producer
+        fakeProcess("102", "obs", {"/dev/video11"});     // an app picking Front
+        fakeProcess("103", "pipewire", {"/dev/video12"}); // portal picking Back 2
+        fakeProcess("104", "browser", {"/dev/video0"});  // a real webcam, not ours
+        const QSet<QString> ours{"/dev/video10", "/dev/video11", "/dev/video12",
+                                 "/dev/video13"};
+        QCOMPARE(PhoneWebcam::consumerDevices(proc.path(), ours, {100, 101}),
+                 QSet<QString>({"/dev/video11", "/dev/video12"}));
+
+        // The switch: two held seconds to start (probing is brief),
+        // the newest pick wins, three idle seconds to stop.
+        PhoneWebcam::Switch webcamSwitch({"/dev/video10", "/dev/video11"});
+        QCOMPARE(webcamSwitch.update({"/dev/video10"}), QString());
+        QCOMPARE(webcamSwitch.update({"/dev/video10"}), QString("/dev/video10"));
+        // Picking Front while Back streams switches to Front.
+        QCOMPARE(webcamSwitch.update({"/dev/video10", "/dev/video11"}),
+                 QString("/dev/video10"));
+        QCOMPARE(webcamSwitch.update({"/dev/video11"}), QString("/dev/video11"));
+        // Letting go stops after the grace, not at once.
+        QCOMPARE(webcamSwitch.update({}), QString("/dev/video11"));
+        QCOMPARE(webcamSwitch.update({}), QString("/dev/video11"));
+        QCOMPARE(webcamSwitch.update({}), QString());
+        // A producer that died must earn its restart.
+        QCOMPARE(webcamSwitch.update({"/dev/video11"}), QString());
+        QCOMPARE(webcamSwitch.update({"/dev/video11"}), QString("/dev/video11"));
+        webcamSwitch.producerDied();
+        QCOMPARE(webcamSwitch.update({"/dev/video11"}), QString());
     }
 
     void adbWirelessDiscoveryAndRows()
@@ -4216,7 +4272,7 @@ private slots:
         QVERIFY(root->property("driveAtCalls").toStringList().isEmpty());
 
         const int menuCount = driveMenu->property("count").toInt();
-        QCOMPARE(menuCount, 9);
+        QCOMPARE(menuCount, 8);
         auto menuItem = [&](int index) -> QQuickItem * {
             QQuickItem *item = nullptr;
             QMetaObject::invokeMethod(driveMenu, "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, index));
@@ -4226,24 +4282,21 @@ private slots:
         QQuickItem *releaseItem = menuItem(1);
         QQuickItem *controlItem = menuItem(2);
         QQuickItem *webcamItem = menuItem(3);
-        QQuickItem *stopWebcamItem = menuItem(4);
-        QQuickItem *pairItem = menuItem(5);
-        QQuickItem *infoItem = menuItem(6);
-        QQuickItem *sepItem = menuItem(7);
-        QQuickItem *formatItem = menuItem(8);
-        QVERIFY(mountItem && releaseItem && controlItem && webcamItem && stopWebcamItem
+        QQuickItem *pairItem = menuItem(4);
+        QQuickItem *infoItem = menuItem(5);
+        QQuickItem *sepItem = menuItem(6);
+        QQuickItem *formatItem = menuItem(7);
+        QVERIFY(mountItem && releaseItem && controlItem && webcamItem
                 && pairItem && infoItem && sepItem && formatItem);
         QCOMPARE(mountItem->property("text").toString(), QString("Mount"));
         QCOMPARE(mountItem->property("shown").toBool(), true);
         QCOMPARE(releaseItem->property("shown").toBool(), false);
         // Control Device and Use as Webcam are an Android phone's
-        // submenus, not a drive's.
+        // entries, not a drive's.
         QCOMPARE(controlItem->property("text").toString(), QString("Control Device"));
         QCOMPARE(controlItem->property("shown").toBool(), false);
         QCOMPARE(webcamItem->property("text").toString(), QString("Use as Webcam"));
         QCOMPARE(webcamItem->property("shown").toBool(), false);
-        QCOMPARE(stopWebcamItem->property("text").toString(), QString("Stop Webcam"));
-        QCOMPARE(stopWebcamItem->property("shown").toBool(), false);
         QCOMPARE(pairItem->property("text").toString(), QString("Pair for WiFi…"));
         QCOMPARE(pairItem->property("shown").toBool(), false);
         QCOMPARE(infoItem->property("text").toString(), QString("Device Info…"));

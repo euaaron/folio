@@ -1,9 +1,11 @@
 #include "places.h"
+#include "phonewebcam.h"
 #include "disks.h"
 #include "fileops.h"
 #include "foldermodel.h"
 
 #include <QCollator>
+#include <QCoreApplication>
 #include <QDir>
 #include <QEventLoopLocker>
 #include <QFile>
@@ -765,64 +767,6 @@ QList<Places::PhoneCamera> Places::parseListCameras(const QString &output) {
     return cameras;
 }
 
-QVariantList Places::cameraRows(const QList<PhoneCamera> &cameras) {
-    QStringList labels;
-    for (const PhoneCamera &camera : cameras) {
-        QString facing = camera.facing;
-        if (!facing.isEmpty())
-            facing[0] = facing.at(0).toUpper();
-        labels << (camera.size.isValid()
-                       ? tr("%1 · %2×%3").arg(facing).arg(camera.size.width()).arg(camera.size.height())
-                       : facing);
-    }
-    QVariantList rows;
-    for (int i = 0; i < cameras.size(); ++i) {
-        QString label = labels.at(i);
-        // Two cameras facing the same way at the same size (a phone
-        // with twin rears) need their ids to be told apart; scrcpy
-        // reports no lens names to use instead.
-        if (labels.count(label) > 1)
-            label = tr("%1 (camera %2)").arg(label, cameras.at(i).id);
-        rows << QVariantMap{{"id", cameras.at(i).id}, {"label", label}};
-    }
-    return rows;
-}
-
-QStringList Places::webcamArguments(const QString &serial, const QString &name,
-                                    const QString &cameraId, const QString &sink) {
-    QStringList arguments;
-    if (!serial.isEmpty())
-        arguments << QStringLiteral("--serial") << serial;
-    arguments << QStringLiteral("--video-source=camera")
-              << QStringLiteral("--camera-id=%1").arg(cameraId)
-              << QStringLiteral("--camera-ar=16:9")
-              << QStringLiteral("--max-size=1920")
-              << QStringLiteral("--camera-fps=30")
-              << QStringLiteral("--v4l2-sink=%1").arg(sink);
-    // A preview window, not --no-window: framing the shot matters,
-    // and closing the window is the obvious way to stop. 16:9, as
-    // streamed, so a tiling manager has nothing to stretch.
-    if (!name.isEmpty())
-        arguments << QStringLiteral("--window-title") << tr("%1 Webcam").arg(name);
-    arguments << QStringLiteral("--window-width") << QStringLiteral("960")
-              << QStringLiteral("--window-height") << QStringLiteral("540");
-    return arguments;
-}
-
-QString Places::v4l2Sink(const QMap<QString, QString> &devices,
-                         const QSet<QString> &inUse) {
-    // Loopback cards name themselves so ("Dummy video device
-    // (0x0000)", or the card_label they were loaded with — Folio's
-    // own setup command labels it "Phone Webcam (loopback)"); a
-    // real webcam's name says neither, and is never streamed into.
-    for (auto device = devices.constBegin(); device != devices.constEnd(); ++device)
-        if (!inUse.contains(device.key())
-            && (device.value().contains(QStringLiteral("loopback"), Qt::CaseInsensitive)
-                || device.value().contains(QStringLiteral("Dummy video"), Qt::CaseInsensitive)))
-            return device.key();
-    return {};
-}
-
 QList<Places::AdbWireless> Places::parseAdbDevices(const QString &output) {
     QList<AdbWireless> phones;
     for (const QString &line : output.split(QLatin1Char('\n'))) {
@@ -1411,153 +1355,150 @@ void Places::controlDevice(const QVariantMap &row, bool screenOff) {
     process->start();
 }
 
-void Places::requestCameras(const QVariantMap &row) {
-    const QString serial = rowSerial(row);
-    const QString name = row.value("name").toString();
-    if (m_cameras.contains(serial))
-        emit camerasReady(serial, m_cameras.value(serial));
-    const QString scrcpy = QStandardPaths::findExecutable(QStringLiteral("scrcpy"));
-    if (scrcpy.isEmpty()) {
-        if (!m_cameras.contains(serial))
-            emit failed(tr("scrcpy isn't installed. Install it with: sudo pacman -S scrcpy"));
-        emit camerasReady(serial, m_cameras.value(serial));
-        return;
+namespace {
+
+// systemctl --user, asked plainly: the webcam service's state and
+// its starting and stopping. Returns the exit code, -1 when it
+// couldn't run at all; `output` gets what it said.
+int runSystemctl(const QStringList &arguments, QString *output = nullptr) {
+    const QString systemctl = QStandardPaths::findExecutable(QStringLiteral("systemctl"));
+    if (systemctl.isEmpty())
+        return -1;
+    QProcess process;
+    process.setProcessChannelMode(QProcess::MergedChannels);
+    process.start(systemctl, QStringList{QStringLiteral("--user")} + arguments);
+    if (!process.waitForFinished(15000)) {
+        process.kill();
+        return -1;
     }
-    // Listing cameras pushes scrcpy's server to the phone and can
-    // take a couple of seconds; the submenu shows the cached list,
-    // or a loading entry, meanwhile.
-    auto *watcher = new QFutureWatcher<QPair<QVariantList, QString>>(this);
-    connect(watcher, &QFutureWatcherBase::finished, this,
-            [this, watcher, serial, name] {
-                const auto result = watcher->result();
-                watcher->deleteLater();
-                if (!result.first.isEmpty()) {
-                    m_cameras.insert(serial, result.first);
-                    emit camerasReady(serial, result.first);
-                    return;
-                }
-                if (!m_cameras.contains(serial))
-                    emit failed(tr("Couldn't list %1's cameras: %2").arg(name, result.second));
-                emit camerasReady(serial, m_cameras.value(serial));
-            });
-    watcher->setFuture(QtConcurrent::run([scrcpy, serial] {
-        QProcess process;
-        process.setProcessChannelMode(QProcess::MergedChannels);
-        QStringList arguments;
-        if (!serial.isEmpty())
-            arguments << QStringLiteral("--serial") << serial;
-        arguments << QStringLiteral("--list-cameras");
-        process.start(scrcpy, arguments);
-        if (!process.waitForFinished(20000)) {
-            process.kill();
-            return qMakePair(QVariantList{},
-                             Places::tr("scrcpy took too long. Is USB debugging on "
-                                        "and this computer authorized on the phone?"));
-        }
-        const QString output = QString::fromUtf8(process.readAll());
-        const QVariantList rows = cameraRows(parseListCameras(output));
-        QString reason = output.section(QLatin1Char('\n'), -1).trimmed();
-        if (reason.isEmpty())
-            reason = Places::tr("scrcpy found no cameras.");
-        return qMakePair(rows, reason);
-    }));
+    if (output)
+        *output = QString::fromUtf8(process.readAll()).trimmed();
+    return process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1;
 }
 
-bool Places::webcamRunning(const QVariantMap &row) const {
-    return m_webcams.contains(rowSerial(row));
+bool webcamServiceActive() {
+    return runSystemctl({QStringLiteral("is-active"), QStringLiteral("--quiet"),
+                         PhoneWebcam::serviceName()})
+        == 0;
 }
 
-void Places::stopWebcam(const QVariantMap &row) {
-    if (QProcess *process = m_webcams.value(rowSerial(row))) {
-        // Asked to stop: its exit is not a failure to report.
-        process->setProperty("folioStopping", true);
-        process->terminate();
-    }
+bool writeFile(const QString &path, const QByteArray &contents) {
+    if (!QDir().mkpath(QFileInfo(path).absolutePath()))
+        return false;
+    QSaveFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size()
+        && file.commit();
 }
 
-void Places::startWebcam(const QVariantMap &row, const QString &cameraId) {
+} // namespace
+
+bool Places::webcamRunning(const QVariantMap &) const {
+    // One service, one phone: the entry reads the same on either of
+    // the phone's rows, and turning it on from a row points the
+    // service at that row's phone.
+    return webcamServiceActive();
+}
+
+void Places::toggleWebcam(const QVariantMap &row) {
     const QString name = row.value("name").toString();
     const QString serial = rowSerial(row);
-    if (m_webcams.contains(serial)) {
-        emit failed(tr("%1 is already streaming as a webcam. Stop it first.").arg(name));
-        return;
-    }
-    const QString scrcpy = QStandardPaths::findExecutable(QStringLiteral("scrcpy"));
-    if (scrcpy.isEmpty()) {
-        emit failed(tr("scrcpy isn't installed. Install it with: sudo pacman -S scrcpy"));
-        return;
-    }
-    // The sink other apps will see as a webcam: a v4l2loopback
-    // device, never a real camera. Folio can't load the module
-    // itself (that takes root), so a missing one says exactly how.
-    QMap<QString, QString> devices;
-    const QDir video(QStringLiteral("/sys/class/video4linux"));
-    for (const QString &entry : video.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-        QFile cardName(video.filePath(entry + QStringLiteral("/name")));
-        if (cardName.open(QIODevice::ReadOnly))
-            devices.insert(QStringLiteral("/dev/") + entry,
-                           QString::fromUtf8(cardName.readAll()).trimmed());
-    }
-    const QSet<QString> inUse(m_webcamSinks.constBegin(), m_webcamSinks.constEnd());
-    const QString sink = v4l2Sink(devices, inUse);
-    if (sink.isEmpty()) {
-        emit failed(tr("No virtual webcam device yet. Set one up with: "
-                       "sudo pacman -S v4l2loopback-dkms && sudo modprobe v4l2loopback "
-                       "exclusive_caps=1 card_label=\"Phone Webcam (loopback)\""));
-        return;
-    }
-    auto *process = new QProcess(this);
-    process->setProgram(scrcpy);
-    process->setArguments(webcamArguments(serial, name, cameraId, sink));
-    process->setStandardInputFile(QProcess::nullDevice());
-    m_webcams.insert(serial, process);
-    m_webcamSinks.insert(serial, sink);
-    emit webcamChanged();
-    // Watched for its whole life, not just its first seconds: a
-    // camera that dies late (busy, unplugged, sink refused) must
-    // not fail silently either. Closing the preview exits cleanly
-    // and Stop Webcam marks the process, so neither reports.
-    // stderr is drained as it comes — left in the pipe it would
-    // fill and stall a long stream — keeping only the tail, where
-    // the reason for dying lives.
-    auto *tail = new QString;
-    connect(process, &QProcess::readyReadStandardError, process, [process, tail] {
-        *tail += QString::fromUtf8(process->readAllStandardError());
-        if (tail->size() > 4096)
-            *tail = tail->right(4096);
+    auto *watcher = new QFutureWatcher<QString>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
+        const QString error = watcher->result();
+        watcher->deleteLater();
+        emit webcamChanged();
+        if (!error.isEmpty())
+            emit failed(error);
     });
-    connect(process, &QProcess::finished, this,
-            [this, process, tail, serial, name](int exitCode, QProcess::ExitStatus status) {
-                *tail += QString::fromUtf8(process->readAllStandardError());
-                const bool stopping = process->property("folioStopping").toBool();
-                if (!stopping && (status != QProcess::NormalExit || exitCode != 0)) {
-                    // The last ERROR line says why; the last line
-                    // overall is often a harmless warning.
-                    QString reason;
-                    for (const QString &line : tail->split(QLatin1Char('\n')))
-                        if (line.contains(QStringLiteral("ERROR"), Qt::CaseInsensitive))
-                            reason = line.trimmed();
-                    if (reason.isEmpty())
-                        reason = tail->trimmed().section(QLatin1Char('\n'), -1).trimmed();
-                    if (reason.isEmpty())
-                        reason = tr("scrcpy stopped.");
-                    emit failed(tr("Couldn't use %1 as a webcam: %2").arg(name, reason));
-                }
-                delete tail;
-                if (m_webcams.value(serial) == process) {
-                    m_webcams.remove(serial);
-                    m_webcamSinks.remove(serial);
-                    emit webcamChanged();
-                }
-                process->deleteLater();
-            });
-    connect(process, &QProcess::errorOccurred, this,
-            [this, process, name](QProcess::ProcessError error) {
-                if (error == QProcess::FailedToStart)
-                    emit failed(tr("Couldn't use %1 as a webcam: %2")
-                                    .arg(name, process->errorString()));
-            });
-    process->start();
+    watcher->setFuture(QtConcurrent::run([name, serial]() -> QString {
+        if (webcamServiceActive()) {
+            QString output;
+            if (runSystemctl({QStringLiteral("disable"), QStringLiteral("--now"),
+                              PhoneWebcam::serviceName()},
+                             &output)
+                != 0)
+                return Places::tr("Couldn't stop the webcam service: %1").arg(output);
+            return {};
+        }
+        const QString scrcpy = QStandardPaths::findExecutable(QStringLiteral("scrcpy"));
+        const QString adb = QStandardPaths::findExecutable(QStringLiteral("adb"));
+        if (scrcpy.isEmpty() || adb.isEmpty())
+            return Places::tr("scrcpy isn't installed. Install it with: sudo pacman -S scrcpy");
+        auto run = [](const QString &program, const QStringList &arguments) {
+            QProcess process;
+            process.setProcessChannelMode(QProcess::MergedChannels);
+            process.start(program, arguments);
+            if (!process.waitForFinished(20000)) {
+                process.kill();
+                return QString();
+            }
+            return QString::fromUtf8(process.readAll());
+        };
+        // The cameras, as scrcpy lists them, and the phone's model
+        // and hardware serial, so the service can find it again on
+        // either transport and name its webcams for the phone.
+        QStringList listArguments;
+        if (!serial.isEmpty())
+            listArguments << QStringLiteral("--serial") << serial;
+        listArguments << QStringLiteral("--list-cameras");
+        const QList<PhoneCamera> cameras =
+            parseListCameras(run(scrcpy, listArguments));
+        if (cameras.isEmpty())
+            return Places::tr("Couldn't list %1's cameras. Is USB debugging on "
+                              "and this computer authorized on the phone?")
+                .arg(name);
+        QString hardwareSerial = serial;
+        if (serial.contains(QLatin1Char(':')))
+            hardwareSerial = run(adb, {QStringLiteral("-s"), serial, QStringLiteral("shell"),
+                                       QStringLiteral("getprop"),
+                                       QStringLiteral("ro.serialno")})
+                                 .trimmed();
+        QString model;
+        for (const QString &line :
+             run(adb, {QStringLiteral("devices"), QStringLiteral("-l")})
+                 .split(QLatin1Char('\n'))) {
+            const QStringList fields = line.simplified().split(QLatin1Char(' '));
+            if (fields.value(0) != serial && fields.value(0) != hardwareSerial)
+                continue;
+            for (const QString &field : fields)
+                if (field.startsWith(QStringLiteral("model:")))
+                    model = field.mid(6).replace(QLatin1Char('_'), QLatin1Char(' '));
+        }
+        QList<PhoneWebcam::CameraInfo> infos;
+        for (const PhoneCamera &camera : cameras)
+            infos << PhoneWebcam::CameraInfo{camera.id, camera.facing};
+        const QString phoneName = model.isEmpty() ? name : model;
+        const QStringList labels = PhoneWebcam::labelsFor(phoneName, infos);
+        const QStringList missing =
+            PhoneWebcam::missingLabels(labels, PhoneWebcam::videoDevices());
+        if (!missing.isEmpty())
+            return Places::tr("The phone's cameras need virtual webcam devices "
+                              "first. Set them up once with:\n%1\nThen turn Use as "
+                              "Webcam on again.")
+                .arg(PhoneWebcam::setupCommands(labels));
+        PhoneWebcam::Config config;
+        config.serial = hardwareSerial;
+        config.name = phoneName;
+        for (int i = 0; i < cameras.size(); ++i)
+            config.cameras << PhoneWebcam::Camera{cameras.at(i).id, labels.at(i)};
+        if (!writeFile(PhoneWebcam::configPath(), PhoneWebcam::configJson(config))
+            || !writeFile(PhoneWebcam::unitPath(),
+                          PhoneWebcam::unitContents(
+                              QCoreApplication::applicationFilePath())
+                              .toUtf8()))
+            return Places::tr("Couldn't write the webcam service's config.");
+        QString output;
+        runSystemctl({QStringLiteral("daemon-reload")});
+        if (runSystemctl({QStringLiteral("enable"), QStringLiteral("--now"),
+                          PhoneWebcam::serviceName()},
+                         &output)
+                != 0
+            || !webcamServiceActive())
+            return Places::tr("Couldn't start the webcam service: %1 "
+                              "(journalctl --user -u %2 says more)")
+                .arg(output, PhoneWebcam::serviceName());
+        return {};
+    }));
 }
 
 void Places::pairAdb(const QString &endpoint, const QString &code) {

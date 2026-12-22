@@ -1,5 +1,6 @@
 // folio — Omarchy's file manager: airy, keyboard-first, and following the theme.
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QEventLoopLocker>
 #include <QFileInfo>
@@ -23,6 +24,7 @@
 #include "helddrag.h"
 #include "inputmode.h"
 #include "kineticscroll.h"
+#include "phonewebcam.h"
 #include "places.h"
 #include "plugins.h"
 #include "previewer.h"
@@ -43,6 +45,7 @@ static void printUsage(FILE *out) {
             "usage: folio [PATH|URI]\n"
             "       %s\n"
             "       folio chooser\n"
+            "       folio phone-webcam\n"
             "\n"
             "Options:\n"
             "  -h, --help    Show this help and exit\n",
@@ -305,6 +308,15 @@ int main(int argc, char *argv[]) {
     PreQtArgs preQt = parsePreQtArgs(argc, argv);
     if (preQt.helpExit >= 0)
         return preQt.helpExit;
+
+    // The phone-webcam service: no window, no display needed, so it
+    // runs under a plain QCoreApplication before any GUI setup.
+    if (argc > 1 && qstrcmp(argv[1], "phone-webcam") == 0) {
+        QCoreApplication app(argc, argv);
+        app.setApplicationName("folio");
+        app.setOrganizationName("folio");
+        return PhoneWebcam::runDaemon(app.arguments().mid(2));
+    }
 
     // Folio sets its own style, fonts and colors; the session's platform theme
     // (qtengine on Omarchy) would only add KF6 libraries and a portal read.
